@@ -1,0 +1,17 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "dose_open": {"default": "mdi:pill-off", "state": {"on": "mdi:pill"}}
+    },
+    "button": {"confirm": {"default": "mdi:check-circle"}},
+    "sensor": {
+      "days_left": {"default": "mdi:calendar-range"},
+      "next_dose": {"default": "mdi:clock-outline"},
+      "stock": {"default": "mdi:package-variant-closed"}
+    }
+  },
+  "services": {
+    "adjust_stock": {"service": "mdi:package-variant"},
+    "confirm": {"service": "mdi:check-circle"}
+  }
+}

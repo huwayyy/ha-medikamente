@@ -1,1 +1,99 @@
-# ha-medikamente
+# Medikamente für Home Assistant
+
+Integration für Medikamentenpläne, Erinnerungen mit aktiver Bestätigung und
+Lagerhaltung, mit eigener Oberfläche in der Seitenleiste.
+
+> Diese Integration ist eine Gedächtnisstütze und kein Medizinprodukt. Verlass
+> dich bei wichtigen Medikamenten nicht allein auf sie: Strom, WLAN oder Push-Dienst
+> können ausfallen.
+
+## Funktionen
+
+- **Medikamente und Bestand:** Wirkstärke, Einheit, Packungsgröße, Haltbarkeit. Jede
+  bestätigte Einnahme wird abgebucht. Warnung nach Menge oder Reichweite in Tagen.
+- **Pläne** für Personen aus Home Assistant, manuell angelegte Personen und Tiere, mit
+  beliebig vielen Medikamenten: täglich, an Wochentagen, alle X Tage, im Zyklus mit
+  Pause oder bei Bedarf. Jede Uhrzeit hat ihre eigene Dosis.
+- **Erinnerungen** mit „Genommen“, „Später“ und „Auslassen“ direkt in der Nachricht. Sie
+  wiederholen sich, bis jemand reagiert. Wegwischen gilt nicht als Bestätigung.
+- **Verlauf** mit Uhrzeit und Name der bestätigenden Person. Alles lässt sich rückgängig machen.
+- **Private Pläne, Medikamente und Personen,** die nur ihr Ersteller sieht.
+
+## Installation
+
+Benötigt Home Assistant 2026.2 oder neuer.
+
+1. HACS → ⋮ → *Benutzerdefinierte Repositories* → `https://github.com/huwayyy/ha-medikamente`,
+   Kategorie *Integration*, dann installieren. Alternativ den Ordner
+   `custom_components/medikamente` nach `config/custom_components/` kopieren.
+2. Home Assistant neu starten.
+3. *Einstellungen → Geräte & Dienste → Integration hinzufügen → Medikamente*.
+
+Danach in der Seitenleiste unter **Medikamente** zuerst ein Medikament und dann einen Plan
+anlegen. Für Erinnerungen auf dem Handy wird die Home-Assistant-App benötigt.
+
+## Erinnerungen
+
+Je Plan einstellbar:
+
+| Einstellung | Vorgabe | Bedeutung |
+|---|---|---|
+| Wiederholen | 15 Min. | Abstand der Erinnerungen, 0 = nur einmal erinnern |
+| „Später“ | 30 Min. | Pause nach „Später“ |
+| „Nicht bestätigt“ | 12 Std. | Danach enden die Erinnerungen und die Einnahme wird als *nicht bestätigt* geführt. Sie lässt sich weiterhin nachtragen. 0 = erinnert unbegrenzt |
+| Diskret | aus (bei privaten Plänen an) | Nennt weder Name noch Medikament in der Nachricht |
+
+Ohne ausgewähltes Gerät erscheint die Erinnerung als Benachrichtigung in Home Assistant.
+Bei privaten Plänen entfällt das, da diese Benachrichtigungen alle Nutzer sehen. Andere
+Dienste als die Home-Assistant-App (z. B. Telegram) erhalten nur Text; bestätigt wird dann in
+der Oberfläche.
+
+## Was „privat“ bedeutet
+
+Für andere Nutzer existieren private Einträge nicht: weder in der Oberfläche noch als
+Entität, Gerät, Ereignis oder HA-Benachrichtigung. Auch die Reichweite gemeinsam genutzter
+Medikamente berücksichtigt fremde private Pläne nicht.
+
+- Ein privater Plan darf ein gemeinsames Medikament verwenden. Dessen Bestand sehen dann
+  aber alle. Soll auch das verborgen bleiben, das Medikament ebenfalls als privat markieren.
+- Wird ein Plan erst nachträglich privat, bleiben frühere Zustände in der
+  Home-Assistant-Historie.
+- **Administratoren** mit Zugriff auf Dateien, Backups oder den Ereignisbus können die Daten
+  technisch einsehen. Sie liegen unverschlüsselt in `.storage/medikamente`.
+- Wird ein Nutzer gelöscht, werden auch seine privaten Einträge gelöscht.
+
+Nicht private Einträge können alle angemeldeten Nutzer sehen und bearbeiten.
+
+## Automationen
+
+Für nicht private Einträge gibt es:
+
+- **Entitäten:** je Medikament Bestand, Reichweite und „Bestand niedrig“; je Plan „Einnahme
+  offen“, „Nächste Einnahme“ und ein Taster zum Bestätigen (z. B. für NFC-Tags).
+- **Aktionen:** `medikamente.confirm` und `medikamente.adjust_stock`.
+- **Ereignis** `medikamente_dose` mit `status` (`pending`, `taken`, `skipped`, `missed`),
+  `plan`, `person`, `medication`, `amount`, `unit` und `due`.
+
+```yaml
+# Lampe blinkt, wenn eine Einnahme nicht bestätigt wurde
+triggers:
+  - trigger: event
+    event_type: medikamente_dose
+    event_data:
+      status: missed
+actions:
+  - action: light.turn_on
+    target:
+      entity_id: light.flur
+    data:
+      flash: long
+```
+
+Beim Entfernen der Integration werden alle Daten gelöscht.
+
+## Entwicklung
+
+```sh
+pip install -r requirements_test.txt
+pytest
+```
