@@ -1,0 +1,88 @@
+{
+  "title": "Medikamente",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Medikamente",
+        "description": "Richtet Medikamentenpläne, Erinnerungen und Lagerhaltung ein. Alles Weitere erfolgt über den Eintrag „Medikamente“ in der Seitenleiste."
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "dose_open": {
+        "name": "Einnahme offen",
+        "state": {
+          "on": "Offen",
+          "off": "Erledigt"
+        }
+      },
+      "low_stock": {
+        "name": "Bestand niedrig"
+      }
+    },
+    "button": {
+      "confirm": {
+        "name": "Einnahme bestätigen"
+      }
+    },
+    "sensor": {
+      "days_left": {
+        "name": "Reichweite"
+      },
+      "next_dose": {
+        "name": "Nächste Einnahme"
+      },
+      "stock": {
+        "name": "Bestand"
+      }
+    }
+  },
+  "selector": {
+    "action": {
+      "options": {
+        "taken": "Genommen",
+        "skipped": "Ausgelassen",
+        "snooze": "Später erinnern"
+      }
+    }
+  },
+  "services": {
+    "confirm": {
+      "name": "Einnahme bestätigen",
+      "description": "Bestätigt, überspringt oder verschiebt alle offenen Einnahmen eines Plans.",
+      "fields": {
+        "plan": {
+          "name": "Plan",
+          "description": "Name oder ID des Plans."
+        },
+        "action": {
+          "name": "Aktion",
+          "description": "Was mit den offenen Einnahmen geschehen soll."
+        },
+        "minutes": {
+          "name": "Minuten",
+          "description": "Nur bei „Später erinnern“: Dauer bis zur nächsten Erinnerung."
+        }
+      }
+    },
+    "adjust_stock": {
+      "name": "Bestand ändern",
+      "description": "Verändert oder setzt den Bestand eines Medikaments.",
+      "fields": {
+        "medication": {
+          "name": "Medikament",
+          "description": "Name oder ID des Medikaments."
+        },
+        "change": {
+          "name": "Änderung",
+          "description": "Menge, die hinzukommt (positiv) oder abgeht (negativ)."
+        },
+        "value": {
+          "name": "Neuer Bestand",
+          "description": "Setzt den Bestand auf diesen Wert."
+        }
+      }
+    }
+  }
+}

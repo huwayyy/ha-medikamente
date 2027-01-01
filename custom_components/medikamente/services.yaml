@@ -1,0 +1,45 @@
+confirm:
+  fields:
+    plan:
+      required: true
+      example: "Morgens"
+      selector:
+        text:
+    action:
+      default: taken
+      selector:
+        select:
+          translation_key: action
+          options:
+            - taken
+            - skipped
+            - snooze
+    minutes:
+      selector:
+        number:
+          min: 1
+          max: 1440
+          mode: box
+          unit_of_measurement: min
+adjust_stock:
+  fields:
+    medication:
+      required: true
+      example: "Ibuprofen"
+      selector:
+        text:
+    change:
+      example: 20
+      selector:
+        number:
+          min: -100000
+          max: 100000
+          step: any
+          mode: box
+    value:
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: any
+          mode: box

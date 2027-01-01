@@ -1,0 +1,88 @@
+{
+  "title": "Medication",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Medication",
+        "description": "Sets up medication plans, reminders and stock keeping. Everything else is configured in the “Medikamente” sidebar panel."
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "dose_open": {
+        "name": "Dose open",
+        "state": {
+          "on": "Open",
+          "off": "Done"
+        }
+      },
+      "low_stock": {
+        "name": "Low stock"
+      }
+    },
+    "button": {
+      "confirm": {
+        "name": "Confirm dose"
+      }
+    },
+    "sensor": {
+      "days_left": {
+        "name": "Days left"
+      },
+      "next_dose": {
+        "name": "Next dose"
+      },
+      "stock": {
+        "name": "Stock"
+      }
+    }
+  },
+  "selector": {
+    "action": {
+      "options": {
+        "taken": "Taken",
+        "skipped": "Skipped",
+        "snooze": "Snooze"
+      }
+    }
+  },
+  "services": {
+    "confirm": {
+      "name": "Confirm dose",
+      "description": "Confirms, skips or snoozes all open doses of a plan.",
+      "fields": {
+        "plan": {
+          "name": "Plan",
+          "description": "Name or ID of the plan."
+        },
+        "action": {
+          "name": "Action",
+          "description": "What to do with the open doses."
+        },
+        "minutes": {
+          "name": "Minutes",
+          "description": "Snooze only: time until the next reminder."
+        }
+      }
+    },
+    "adjust_stock": {
+      "name": "Adjust stock",
+      "description": "Changes or sets the stock of a medication.",
+      "fields": {
+        "medication": {
+          "name": "Medication",
+          "description": "Name or ID of the medication."
+        },
+        "change": {
+          "name": "Change",
+          "description": "Amount to add (positive) or remove (negative)."
+        },
+        "value": {
+          "name": "New stock",
+          "description": "Sets the stock to this value."
+        }
+      }
+    }
+  }
+}
