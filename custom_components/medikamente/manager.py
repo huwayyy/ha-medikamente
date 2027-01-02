@@ -6,11 +6,11 @@ Objekte verhalten sich für alle anderen so, als gäbe es sie nicht.
 
 from __future__ import annotations
 
-
-from copy import deepcopy
-from datetime import date, datetime, timedelta
 import hashlib
 import logging
+import re
+from copy import deepcopy
+from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -40,7 +40,14 @@ from .const import (
     TAKEN,
     UPCOMING,
 )
-from .notifier import Entry, Notifier
+from .notifier import (
+    ACTION_PREFIX,
+    MOBILE_PREFIX,
+    Entry,
+    Notifier,
+    describe,
+    format_unit,
+)
 from .schedule import Slot, active_on, days, slots_on
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,6 +63,10 @@ SCHEDULE_KEYS = (
     "days_off",
     "start",
 )
+
+
+# Eingabe wie "7", "7,5" oder "7 Einheiten"
+AMOUNT_PATTERN = re.compile(r"\s*(\d{1,6}(?:[.,]\d{1,3})?)\s*[^\W\d_]*\.?\s*")
 
 
 class MedikamenteError(ServiceValidationError):
@@ -91,6 +102,8 @@ class MedicationManager:
         self.medications: dict[str, dict[str, Any]] = {}
         self.plans: dict[str, dict[str, Any]] = {}
         self.doses: dict[str, dict[str, Any]] = {}
+        # Kennung -> Abfrage einer Menge per Benachrichtigung
+        self.asks: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ Laden
 
@@ -101,6 +114,7 @@ class MedicationManager:
             self.medications = data[MEDICATIONS]
             self.plans = data[PLANS]
             self.doses = data["doses"]
+            self.asks = data.get("asks", {})
             self._upgrade(data)
 
     def _upgrade(self, data: dict[str, Any]) -> None:
@@ -141,7 +155,17 @@ class MedicationManager:
             PLANS: self.plans,
             "doses": self.doses,
             "sent": self.notifier.sent,
+            "asks": self.asks,
         }
+
+    @callback
+    def _save(self) -> None:
+        """Ohne Verzögerung speichern.
+
+        Sonst gingen die letzten Einnahmen verloren, wenn der Strom ausfällt
+        oder Home Assistant noch während des Starts beendet wird.
+        """
+        self._store.async_delay_save(self._data, 0)
 
     async def async_save(self) -> None:
         """Sofort speichern."""
@@ -156,7 +180,7 @@ class MedicationManager:
     @callback
     def _changed(self) -> None:
         self.notifier.sync(self.doses)
-        self._store.async_delay_save(self._data, 1)
+        self._save()
         self.async_update_listeners()
 
     @callback
@@ -616,7 +640,7 @@ class MedicationManager:
                     self.notifier.clear_low_stock(plan, med_id)
             if low != notified:
                 plan["low_notified"] = low
-                self._store.async_delay_save(self._data, 1)
+                self._save()
 
     # ---------------------------------------------------------------- Einnahmen
 
@@ -799,7 +823,7 @@ class MedicationManager:
 
         if changed:
             self.notifier.sync(self.doses)
-            self._store.async_delay_save(self._data, 1)
+            self._save()
         # Auch ohne Änderung: Tageswechsel und "nächste Einnahme" wandern weiter.
         self.async_update_listeners()
         self._check_low_stock()
@@ -1069,13 +1093,15 @@ class MedicationManager:
 
     async def async_take_as_needed(
         self, user_id: str | None, plan_id: str, item_id: str, amount: float
-    ) -> None:
+    ) -> dict[str, Any]:
         """Einnahme eines Bedarfsmedikaments erfassen."""
         name = await self._user_name(user_id)
         plan = self.get(PLANS, plan_id, user_id)
         item = next((i for i in plan["items"] if i["id"] == item_id), None)
         if item is None or item["schedule"] != "as_needed":
             raise MedikamenteError("Bedarfsmedikament nicht gefunden.")
+        if float(amount).is_integer():
+            amount = int(amount)
         now = dt_util.utcnow()
         slot = Slot(
             uuid4().hex, dt_util.as_local(now).strftime("%Y%m%d%H%M"), now, amount
@@ -1084,8 +1110,200 @@ class MedicationManager:
         self._apply(plan, dose, TAKEN, user_id=user_id, name=name, minutes=None)
         self._changed()
         self._check_low_stock()
+        return dose
+
+    # --------------------------------------------- Menge per Benachrichtigung
+
+    async def async_ask(
+        self,
+        user_id: str | None,
+        plan: dict[str, Any],
+        item: dict[str, Any],
+        device: str | None,
+    ) -> None:
+        """Auf dem Handy nach der Menge fragen."""
+        if device:
+            targets = [device.removeprefix("notify.")]
+            if not targets[0].startswith(
+                MOBILE_PREFIX
+            ) or not self.hass.services.has_service("notify", targets[0]):
+                raise MedikamenteError("Das angegebene Handy wurde nicht gefunden.")
+        elif not (targets := self.notifier.own_devices(user_id)):
+            raise MedikamenteError(
+                "Es wurde kein Handy gefunden, auf dem du in der "
+                "Home-Assistant-App angemeldet bist."
+            )
+
+        now = dt_util.utcnow()
+        oldest = (now - timedelta(days=1)).isoformat()
+        # Eine neue Abfrage ersetzt die offene auf demselben Handy.
+        tag = f"medikamente_ask_{item['id']}"
+        self.asks = {
+            k: a
+            for k, a in self.asks.items()
+            if a["created"] > oldest
+            and not (a["tag"] == tag and not a["dose_id"] and a["targets"] == targets)
+        }
+        token = uuid4().hex
+        self.asks[token] = {
+            "created": now.isoformat(),
+            "user_id": user_id,
+            "plan_id": plan["id"],
+            "item_id": item["id"],
+            "targets": targets,
+            "tag": tag,
+            "dose_id": None,
+        }
+        self._save()
+        if not await self._send_question(token):
+            self.asks.pop(token, None)
+            raise MedikamenteError("Die Abfrage konnte nicht gesendet werden.")
+
+    async def _send_question(self, token: str, problem: str = "") -> bool:
+        ask = self.asks[token]
+        plan = self.plans[ask["plan_id"]]
+        item = next(i for i in plan["items"] if i["id"] == ask["item_id"])
+        med = self.medications[item["medication_id"]]
+        unit = med["unit"] or "Menge"
+        if plan["discreet"]:
+            title, lines = "Erfassen", ["Menge eingeben"]
+        else:
+            title = f"💊 {med['name']} für {self.patient_name(plan)}"
+            lines = [f"Wie viel wurde genommen? ({unit})"]
+            today = dt_util.now().date().isoformat()
+            taken = [
+                d
+                for d in self._doses_of(plan["id"], TAKEN)
+                if d["item_id"] == item["id"] and d["date"] == today
+            ]
+            if taken:
+                last = max(taken, key=lambda d: d["due"])
+                lines.append(f"Heute zuletzt {last['time']} Uhr: {describe(last)}")
+        if problem:
+            lines.insert(0, problem)
+        return await self.notifier.async_push(
+            ask["targets"],
+            ask["tag"],
+            title,
+            "\n".join(lines),
+            actions=[
+                {
+                    "action": f"{ACTION_PREFIX}_AMOUNT_{token}",
+                    "title": "Eingeben",
+                    "behavior": "textInput",
+                    "textInputButtonTitle": "Erfassen",
+                    "textInputPlaceholder": "Menge"
+                    if plan["discreet"]
+                    else format_unit(2, unit),
+                }
+            ],
+            path=f"/medikamente?erfassen={item['id']}",
+        )
+
+    def _find_ask(
+        self, token: str, user_id: str | None
+    ) -> tuple[dict[str, Any], str | None] | None:
+        """Abfrage und handelnden Nutzer bestimmen.
+
+        Wer antwortet, darf den Plan evtl. nicht selbst sehen (Handy vom
+        Ersteller ausgewählt). Dann gilt, wer die Abfrage ausgelöst hat.
+        """
+        ask = self.asks.get(token)
+        plan = ask and self.plans.get(ask["plan_id"])
+        if (
+            not plan
+            or not plan["active"]
+            or not any(
+                i["id"] == ask["item_id"] and i["schedule"] == "as_needed"
+                for i in plan["items"]
+            )
+        ):
+            return None
+        return ask, user_id if user_id and _visible(plan, user_id) else ask["user_id"]
+
+    async def _push_lost(self, token: str, user_id: str | None) -> None:
+        """Nie stillschweigend scheitern: Nutzer verlassen sich auf die Buchung."""
+        ask = self.asks.get(token)
+        await self.notifier.async_push(
+            ask["targets"] if ask else self.notifier.own_devices(user_id),
+            ask["tag"] if ask else "medikamente_ask",
+            "⚠️ Nicht ausgeführt",
+            "Die Abfrage ist nicht mehr gültig. Bitte in der Oberfläche prüfen.",
+        )
+
+    async def async_answer(self, user_id: str | None, token: str, text: str) -> None:
+        """Eingegebene Menge erfassen."""
+        if (found := self._find_ask(token, user_id)) is None:
+            await self._push_lost(token, user_id)
+            return
+        ask, actor = found
+        if ask["dose_id"]:
+            return  # doppelt zugestellt oder schon auf einem anderen Handy erfasst
+        match = AMOUNT_PATTERN.fullmatch(text)
+        amount = float(match[1].replace(",", ".")) if match else 0
+        if amount <= 0:
+            await self._send_question(
+                token,
+                "⚠️ Nichts erfasst – bitte nur eine Zahl eingeben, z. B. 7 oder 7,5.",
+            )
+            return
+        # Vor dem ersten await belegen, damit nichts doppelt gebucht wird.
+        ask["dose_id"] = "pending"
+        try:
+            dose = await self.async_take_as_needed(
+                actor, ask["plan_id"], ask["item_id"], amount
+            )
+        except MedikamenteError:
+            ask["dose_id"] = None
+            await self._push_lost(token, user_id)
+            return
+        ask["dose_id"] = dose["id"]
+        discreet = self.plans[dose["plan_id"]]["discreet"]
+        await self.notifier.async_push(
+            ask["targets"],
+            ask["tag"],
+            "✅ Erfasst",
+            f"Um {dose['time']} Uhr"
+            if discreet
+            else f"{describe(dose)} um {dose['time']} Uhr",
+            actions=[
+                {"action": f"{ACTION_PREFIX}_UNDO_{token}", "title": "Rückgängig"}
+            ],
+        )
+
+    async def async_undo_answer(self, user_id: str | None, token: str) -> None:
+        """Gerade erfasste Menge zurücknehmen."""
+        found = self._find_ask(token, user_id)
+        dose = self.doses.get(found[0]["dose_id"] or "") if found else None
+        if dose is None:
+            await self._push_lost(token, user_id)
+            return
+        ask, actor = found
+        text = f"{describe(dose)} von {dose['time']} Uhr"
+        await self.async_dose_action(actor, dose["id"], RESET)
+        discreet = self.plans[ask["plan_id"]]["discreet"]
+        await self.notifier.async_push(
+            ask["targets"],
+            ask["tag"],
+            "↩️ Rückgängig gemacht",
+            "Die Einnahme wurde entfernt." if discreet else text,
+        )
 
     # ------------------------------------------------------------------ Ansichten
+
+    def taken_shared(self, medication_id: str) -> list[dict[str, Any]]:
+        """Bestätigte Einnahmen aus nicht privaten Plänen, älteste zuerst."""
+        plan_ids = {p["id"] for p in self.visible(PLANS, None)}
+        return sorted(
+            (
+                d
+                for d in self.doses.values()
+                if d["medication_id"] == medication_id
+                and d["status"] == TAKEN
+                and d["plan_id"] in plan_ids
+            ),
+            key=lambda d: d["confirmed_at"],
+        )
 
     def open_doses(self, plan_id: str) -> list[dict[str, Any]]:
         """Offene Einnahmen eines Plans."""

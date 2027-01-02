@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
-from dataclasses import dataclass
 import hashlib
 import logging
+from collections.abc import Coroutine
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -22,7 +22,15 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 ACTION_PREFIX = "MEDIKAMENTE"
-ACTIONS = {"TAKEN": TAKEN, "SNOOZE": SNOOZE, "SKIPPED": SKIPPED}
+AMOUNT = "amount"
+UNDO = "undo"
+ACTIONS = {
+    "TAKEN": TAKEN,
+    "SNOOZE": SNOOZE,
+    "SKIPPED": SKIPPED,
+    "AMOUNT": AMOUNT,
+    "UNDO": UNDO,
+}
 MOBILE_PREFIX = "mobile_app_"
 # Android: sofort zustellen und nach Antippen stehen lassen; iOS: zeitkritisch
 URGENT = {
@@ -116,6 +124,34 @@ class Notifier:
                 }
             )
         return sorted(result, key=lambda t: (not t["mine"], t["name"].casefold()))
+
+    def own_devices(self, user_id: str | None) -> list[str]:
+        """Dienste der Handys, auf denen der Nutzer in der App angemeldet ist."""
+        if user_id is None:
+            return []
+        return [t["service"] for t in self.targets(user_id) if t["mine"]]
+
+    async def async_push(
+        self,
+        targets: list[str],
+        tag: str,
+        title: str,
+        message: str,
+        *,
+        actions: list[dict[str, str]] | None = None,
+        path: str = f"/{PANEL_URL}",
+    ) -> bool:
+        """Nachricht direkt an Handys senden; True, wenn eines erreicht wurde."""
+        data = {**URGENT, "timeout": 3600}
+        if actions:
+            data["actions"] = actions
+        delivered = False
+        async with self._lock:
+            for target in targets:
+                payload = self._payload(target, tag, title, message, data)
+                payload["data"].update(url=path, clickAction=path)
+                delivered |= await self._call(target, payload)
+        return delivered
 
     @callback
     def remind(

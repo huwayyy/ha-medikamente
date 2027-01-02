@@ -382,18 +382,61 @@ class MedikamentePanel extends HTMLElement {
     this._render();
   }
 
+  /** Kopiervorlagen für Widgets und Verknüpfung der Android-App. */
+  _homescreenHelp(plan, item, med) {
+    const copy = (value, rows) => h(rows ? "textarea" : "input",
+      { readonly: true, rows, value, onfocus: (e) => e.target.select() });
+    const text = (...content) => h("div", { class: "sub" }, ...content);
+    const title = (content) => h("div", { class: "title" }, content);
+    const ambiguous = this._data.plans.filter((p) => p.active)
+      .flatMap((p) => p.items.filter((i) => i.schedule === "as_needed" && this._med(i.medication_id).name.toLowerCase() === med.name.toLowerCase())).length > 1;
+    const template = !plan.private && !med.private && this._widgetTemplate(med);
+    return h("details", {}, h("summary", { class: "sub" }, "Auf den Startbildschirm legen"),
+      h("div", { style: "display:grid;gap:8px;margin-top:12px" },
+        title("Widget zum Erfassen"),
+        text("Aktions-Widget der Home-Assistant-App hinzufügen. Ein Tipp fragt per Benachrichtigung nach der Menge. Aktion:"),
+        copy("medikamente.ask"),
+        text("Feld „medication“:"),
+        copy(ambiguous ? item.medication_id : med.name),
+        ambiguous && text("Feld „plan“:"),
+        ambiguous && copy(plan.id),
+        title("Widget zur Anzeige"),
+        template
+          ? [text("Template-Widget der Home-Assistant-App hinzufügen und diese Vorlage einfügen:"), copy(template, 6)]
+          : text(plan.private || med.private
+            ? "Bei privaten Plänen und Medikamenten nicht möglich, da Widgets Sensoren lesen, die alle Nutzer sehen können."
+            : "Der Sensor „Letzte Einnahme“ wurde nicht gefunden. Ist er deaktiviert?"),
+        title("Verknüpfung"),
+        text("Öffnet direkt diese Eingabe. In der App unter Einstellungen → Companion App → Verknüpfungen verwalten mit diesem Pfad anheften:"),
+        copy(`/medikamente?erfassen=${item.id}`)));
+  }
+
+  _widgetTemplate(med) {
+    const { entities = {}, devices = {} } = this._hass;
+    const find = (key) => Object.values(entities).find((e) => e.platform === "medikamente" && e.translation_key === key
+      && devices[e.device_id]?.identifiers?.some((i) => i[1] === med.id))?.entity_id;
+    const last = find("last_taken");
+    const stock = find("stock");
+    if (!last || !stock) return null;
+    // Namen sind freie Eingaben und dürfen die Vorlage nicht verändern.
+    const plain = (value) => value.replace(/[{}<>&%#]/g, "");
+    const unit = med.unit ? ` ${plain(med.unit)}` : "";
+    return [
+      `{% set l = '${last}' %}{% set b = '${stock}' %}`,
+      `<b>💊 ${plain(med.name)}</b><br>`,
+      `{% if has_value(l) %}Zuletzt: {{ states(l) | as_timestamp | timestamp_custom('%d.%m. %H:%M') }} Uhr, {{ '%g' | format(state_attr(l, 'amount')) | replace('.', ',') }}${unit}{% else %}Noch nichts erfasst{% endif %}<br>`,
+      `Heute: {{ state_attr(l, 'count_today') }}×{% if has_value(b) %} · Bestand: {{ '%g' | format(states(b) | float) | replace('.', ',') }}{% endif %}`,
+    ].join("\n");
+  }
+
   _takeAsNeeded(plan, item, med) {
     const amount = h("input", { type: "number", inputmode: "decimal", min: "0.001", step: "any", required: true, value: item.amount });
     const last = this._data.doses.filter((d) => d.item_id === item.id && d.status === "taken" && d.date === this._data.today).pop();
-    const path = h("input", { readonly: true, value: `/medikamente?erfassen=${item.id}`, onfocus: (e) => e.target.select() });
     this._dialog(`${medTitle(med.name, med.strength)} erfassen`, [
       h("div", { class: "sub" }, [plan.patient_name, last
         ? `heute zuletzt ${last.time} Uhr: ${amountText(last.amount, last.unit)}` : "heute noch nicht erfasst"].join(" · ")),
       field(`Menge${med.unit ? ` (${med.unit})` : ""}`, amount),
-      h("details", {}, h("summary", { class: "sub" }, "Auf den Startbildschirm legen"),
-        h("div", { class: "sub", style: "margin:8px 0" },
-          "Android: In der Home-Assistant-App unter Einstellungen → Companion App → Verknüpfungen verwalten eine angeheftete Verknüpfung mit diesem Pfad anlegen."),
-        path),
+      this._homescreenHelp(plan, item, med),
     ], () => this._call("take_as_needed", { plan_id: plan.id, item_id: item.id, amount: Number(amount.value) }),
     { save: "Genommen" });
     // Vorbelegte Menge lässt sich so direkt überschreiben

@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
     async_capture_events,
     async_mock_service,
 )
@@ -259,6 +260,122 @@ async def test_take_service(hass, manager):
         await take("anna")
     await take("anna", plan="Essen")
     assert manager.medications[med]["stock"] == 285
+
+
+@pytest.fixture
+async def insulin(hass, manager):
+    """Insulin bei Bedarf; das Handy gehört Anna."""
+    MockConfigEntry(
+        domain="mobile_app", data={"device_name": "Handy", "user_id": "anna"}
+    ).add_to_hass(hass)
+    med = add_med(manager, name="Insulin", unit="Einheiten", stock=300)
+    person = add_pet(manager, name="Anna", type="person")
+    needed = item(med, schedule="as_needed", times=[])
+    plan = add_plan(manager, person, [needed], name="Essen")
+    return med, plan
+
+
+async def ask(hass, user="anna", **data):
+    await hass.services.async_call(
+        "medikamente",
+        "ask",
+        {"medication": "Insulin", **data},
+        blocking=True,
+        context=Context(user_id=user),
+    )
+
+
+async def press(hass, message, text=None, user="anna"):
+    data = {"action": message["data"]["actions"][0]["action"]}
+    if text is not None:
+        data["reply_text"] = text
+    hass.bus.async_fire(
+        "mobile_app_notification_action", data, context=Context(user_id=user)
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_ask_amount_by_notification(hass, manager, phone, insulin):
+    med, _ = insulin
+    stock = manager.medications[med]
+    await ask(hass)
+    question = phone[-1].data
+    assert question["title"] == "💊 Insulin für Anna"
+    assert question["data"]["actions"][0]["behavior"] == "textInput"
+    assert "erfassen=" in question["data"]["clickAction"]
+
+    for wrong in ("", "abc", "0", "-5", "7 8", "1,2,3"):
+        await press(hass, question, wrong)
+        assert "Nichts erfasst" in phone[-1].data["message"]
+    assert stock["stock"] == 300
+
+    await press(hass, question, "7,5")
+    assert phone[-1].data["message"] == "7,5 Einheiten Insulin um 06:00 Uhr"
+    assert phone[-1].data["data"]["tag"] == question["data"]["tag"]
+    count = len(phone)
+    await press(hass, question, "7,5")  # doppelt zugestellt
+    assert (stock["stock"], len(phone)) == (292.5, count)
+
+    await press(hass, phone[-1].data)
+    assert "Rückgängig" in phone[-1].data["title"]
+    assert stock["stock"] == 300
+    assert doses(manager) == []
+
+    await ask(hass)
+    await press(hass, phone[-1].data, "8 Einheiten")
+    assert doses(manager)[0]["confirmed_by"] == "Anna"
+    last = hass.states.get("sensor.insulin_last_taken")
+    assert last.attributes["amount"] == 8
+    assert last.attributes["count_today"] == 1
+    assert last.attributes["total_today"] == 8
+
+
+async def test_ask_never_fails_silently(hass, entry, manager, phone, insulin):
+    with pytest.raises(MedikamenteError, match="kein Handy"):
+        await ask(hass, user="ben")
+    await ask(hass, user="ben", device="notify.mobile_app_handy")
+    with pytest.raises(MedikamenteError, match="nicht gefunden"):
+        await ask(hass, device="mobile_app_weg")
+
+    # Übersteht einen Neustart
+    await ask(hass)
+    question = phone[-1].data
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await press(hass, question, "4")
+    assert phone[-1].data["title"] == "✅ Erfasst"
+
+    # Plan inzwischen gelöscht
+    await ask(hass)
+    question = phone[-1].data
+    entry.runtime_data.async_delete("anna", "plans", insulin[1])
+    await press(hass, question, "4")
+    assert "Nicht ausgeführt" in phone[-1].data["title"]
+
+
+async def test_ask_private_plan(hass, manager, phone, insulin):
+    med, plan = insulin
+    person = manager.plans[plan]["patient_id"]
+    manager.async_delete("anna", "plans", plan)
+    add_plan(
+        manager,
+        person,
+        [item(med, schedule="as_needed", times=[])],
+        name="Geheim",
+        private=True,
+        discreet=True,
+    )
+    with pytest.raises(MedikamenteError, match="nicht gefunden"):
+        await ask(hass, user="ben")
+    await ask(hass)
+    assert "Insulin" not in str(phone[-1].data)
+    await press(hass, phone[-1].data, "5")
+    assert "Insulin" not in str(phone[-1].data)
+    await hass.async_block_till_done()
+    assert doses(manager)[0]["amount"] == 5
+    # Der öffentliche Sensor verrät die private Einnahme nicht
+    last = hass.states.get("sensor.insulin_last_taken")
+    assert last.state == "unknown"
+    assert last.attributes["count_today"] == 0
 
 
 async def test_stock_forecast_and_warning(hass, manager, phone, go):
