@@ -83,6 +83,24 @@
           "description": "Sets the stock to this value."
         }
       }
+    },
+    "take": {
+      "name": "Log as-needed medication",
+      "description": "Logs a dose of a medication that is set to “as needed” in a plan.",
+      "fields": {
+        "medication": {
+          "name": "Medication",
+          "description": "Name or ID of the medication."
+        },
+        "amount": {
+          "name": "Amount",
+          "description": "Defaults to the usual amount from the plan."
+        },
+        "plan": {
+          "name": "Plan",
+          "description": "Name or ID of the plan. Only needed if several plans contain the medication as needed."
+        }
+      }
     }
   }
 }

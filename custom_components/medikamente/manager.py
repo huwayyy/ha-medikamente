@@ -1038,8 +1038,37 @@ class MedicationManager:
             med["stock"] = round(med["stock"] + dose["deducted"], 3)
         dose["deducted"] = 0
 
+    def find_as_needed(
+        self, user_id: str | None, medication: str, plan: str | None
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Bedarfsmedikament über Namen oder ID des Medikaments finden."""
+        plans = (
+            [self.find(PLANS, plan, user_id)] if plan else self.visible(PLANS, user_id)
+        )
+        ref = medication.casefold()
+        matches = [
+            (p, i)
+            for p in plans
+            if p["active"]
+            for i in p["items"]
+            if i["schedule"] == "as_needed"
+            and ref
+            in (
+                i["medication_id"],
+                self.medications[i["medication_id"]]["name"].casefold(),
+            )
+        ]
+        if not matches:
+            raise MedikamenteError("Bedarfsmedikament nicht gefunden.")
+        if len(matches) > 1:
+            raise MedikamenteError(
+                "Das Medikament steht mehrfach als Bedarfsmedikament in Plänen. "
+                "Bitte den Plan angeben."
+            )
+        return matches[0]
+
     async def async_take_as_needed(
-        self, user_id: str, plan_id: str, item_id: str, amount: float
+        self, user_id: str | None, plan_id: str, item_id: str, amount: float
     ) -> None:
         """Einnahme eines Bedarfsmedikaments erfassen."""
         name = await self._user_name(user_id)

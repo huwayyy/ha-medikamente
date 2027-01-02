@@ -37,6 +37,7 @@ SINGULAR = {
     "Tabletten": "Tablette",
     "Kapseln": "Kapsel",
     "Hübe": "Hub",
+    "Einheiten": "Einheit",
     "Ampullen": "Ampulle",
 }
 # Sammel- und interne Dienste, die keine einzelnen Empfänger sind.

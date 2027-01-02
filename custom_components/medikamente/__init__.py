@@ -45,6 +45,17 @@ CONFIRM_SCHEMA = vol.Schema(
         vol.Optional("minutes"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
     }
 )
+TAKE_SCHEMA = vol.Schema(
+    {
+        vol.Required("medication"): cv.string,
+        vol.Optional("amount"): vol.All(
+            vol.Coerce(float),
+            vol.Range(min=0, min_included=False, max=1_000_000),
+            lambda value: round(value, 3),
+        ),
+        vol.Optional("plan"): cv.string,
+    }
+)
 STOCK_SCHEMA = vol.All(
     vol.Schema(
         {
@@ -76,6 +87,16 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             user_id, plan["id"], call.data["action"], minutes=call.data.get("minutes")
         )
 
+    async def take(call: ServiceCall) -> None:
+        manager = get_manager(hass)
+        user_id = call.context.user_id
+        plan, item = manager.find_as_needed(
+            user_id, call.data["medication"], call.data.get("plan")
+        )
+        await manager.async_take_as_needed(
+            user_id, plan["id"], item["id"], call.data.get("amount", item["amount"])
+        )
+
     async def adjust_stock(call: ServiceCall) -> None:
         manager = get_manager(hass)
         user_id = call.context.user_id
@@ -88,6 +109,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         )
 
     hass.services.async_register(DOMAIN, "confirm", confirm, CONFIRM_SCHEMA)
+    hass.services.async_register(DOMAIN, "take", take, TAKE_SCHEMA)
     hass.services.async_register(DOMAIN, "adjust_stock", adjust_stock, STOCK_SCHEMA)
     return True
 
