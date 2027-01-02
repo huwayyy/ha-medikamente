@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date, datetime, timedelta
+import hashlib
 import logging
 from typing import Any
 from uuid import uuid4
@@ -39,7 +40,7 @@ from .const import (
     TAKEN,
     UPCOMING,
 )
-from .notifier import Notifier
+from .notifier import Entry, Notifier
 from .schedule import Slot, active_on, days, slots_on
 
 _LOGGER = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ class MedicationManager:
             hass, STORAGE_VERSION, STORAGE_KEY, private=True, atomic_writes=True
         )
         self._listeners: list[CALLBACK_TYPE] = []
+        self._replace_old_notifications = False
         self.patients: dict[str, dict[str, Any]] = {}
         self.medications: dict[str, dict[str, Any]] = {}
         self.plans: dict[str, dict[str, Any]] = {}
@@ -99,6 +101,34 @@ class MedicationManager:
             self.medications = data[MEDICATIONS]
             self.plans = data[PLANS]
             self.doses = data["doses"]
+            self._upgrade(data)
+
+    def _upgrade(self, data: dict[str, Any]) -> None:
+        """Felder ergänzen, die es in älteren Versionen noch nicht gab."""
+        if "sent" in data:
+            self.notifier.sent = data["sent"]
+            return
+        for med in self.medications.values():
+            med["patient_id"] = None
+            med["patient_name"] = ""
+        for plan in self.plans.values():
+            for item in plan["items"]:
+                item.update(category="", after_item=None, after_minutes=60)
+        for dose in self.doses.values():
+            dose.update(category="", after_dose=None, after_base=None, snoozed=False)
+        # Die Knöpfe bereits gesendeter Nachrichten gelten nicht mehr.
+        self._replace_old_notifications = True
+
+    @callback
+    def async_start(self) -> None:
+        """Nach dem Start von Home Assistant; notify-Dienste stehen bereit."""
+        if self._replace_old_notifications:
+            self._replace_old_notifications = False
+            for dose in self.doses.values():
+                if dose["status"] == PENDING:
+                    self.notifier.clear(self.plans[dose["plan_id"]], dose["slot"])
+                    dose["next_reminder"] = dt_util.utcnow().isoformat()
+        self.async_tick()
 
     def _data(self) -> dict[str, Any]:
         return {
@@ -106,6 +136,7 @@ class MedicationManager:
             MEDICATIONS: self.medications,
             PLANS: self.plans,
             "doses": self.doses,
+            "sent": self.notifier.sent,
         }
 
     async def async_save(self) -> None:
@@ -120,6 +151,7 @@ class MedicationManager:
 
     @callback
     def _changed(self) -> None:
+        self.notifier.sync(self.doses)
         self._store.async_delay_save(self._data, 1)
         self.async_update_listeners()
 
@@ -181,12 +213,12 @@ class MedicationManager:
             if (pid := state.attributes.get("id"))
         }
 
-    def patient_name(self, plan: dict[str, Any]) -> str:
-        """Name der Person oder des Tieres eines Plans."""
-        patient_id = plan["patient_id"]
+    def patient_name(self, obj: dict[str, Any]) -> str:
+        """Name der Person oder des Tieres eines Plans oder Medikaments."""
+        patient_id = obj["patient_id"]
         patient = self.patients.get(patient_id) or self.ha_persons().get(patient_id)
         # Beim Start sind die Personen evtl. noch nicht geladen.
-        return patient["name"] if patient else plan["patient_name"]
+        return patient["name"] if patient else obj["patient_name"]
 
     # ---------------------------------------------------------------- Bearbeiten
 
@@ -208,14 +240,40 @@ class MedicationManager:
 
     def _check_hideable(self, key: str, new: dict[str, Any]) -> None:
         """Privates darf nur in eigenen privaten Plänen verwendet werden."""
+        users = self._plans_using(key, new["id"])
+        if key == "patient_id":
+            users += self._medications_of(new["id"])
         if new["private"] and any(
-            not (plan["private"] and plan["owner_id"] == new["owner_id"])
-            for plan in self._plans_using(key, new["id"])
+            not (obj["private"] and obj["owner_id"] == new["owner_id"]) for obj in users
         ):
             raise MedikamenteError(
-                "Kann nicht privat sein, da es in einem nicht privaten Plan "
-                "oder von anderen verwendet wird."
+                "Kann nicht privat sein, da es an anderer Stelle nicht "
+                "privat oder von anderen verwendet wird."
             )
+
+    def _medications_of(self, patient_id: str) -> list[dict[str, Any]]:
+        return [m for m in self.medications.values() if m["patient_id"] == patient_id]
+
+    def _assign_patient(
+        self, new: dict[str, Any], old: dict[str, Any] | None, user_id: str
+    ) -> None:
+        """Zugeordnete Person prüfen und ihren Namen festhalten."""
+        patient_id = new["patient_id"]
+        if patient_id.startswith(PERSON_PREFIX):
+            if person := self.ha_persons().get(patient_id):
+                new["patient_name"] = person["name"]
+            elif old and old["patient_id"] == patient_id:
+                new["patient_name"] = old["patient_name"]
+            else:
+                raise MedikamenteError("Person nicht gefunden.")
+            return
+        patient = self.get(PATIENTS, patient_id, user_id)
+        if patient["private"] and not new["private"]:
+            raise MedikamenteError(
+                f"{patient['name']} ist privat und kann nur mit privaten "
+                "Einträgen verwendet werden."
+            )
+        new["patient_name"] = patient["name"]
 
     def _plans_using(self, key: str, obj_id: str) -> list[dict[str, Any]]:
         if key == "patient_id":
@@ -247,6 +305,16 @@ class MedicationManager:
         if old:
             new["stock"] = old["stock"]
         self._check_hideable("medication_id", new)
+        new["patient_name"] = ""
+        if new["patient_id"]:
+            self._assign_patient(new, old, user_id)
+            if any(
+                p["patient_id"] != new["patient_id"]
+                for p in self._plans_using("medication_id", new["id"])
+            ):
+                raise MedikamenteError(
+                    "Das Medikament wird in einem Plan für jemand anderen verwendet."
+                )
         self.medications[new["id"]] = new
         for dose in self.doses.values():
             if dose["status"] == PENDING and dose["medication_id"] == new["id"]:
@@ -262,15 +330,13 @@ class MedicationManager:
             self.get(MEDICATIONS, item["medication_id"], user_id)
             for item in new["items"]
         ]
-        if new["patient_id"].startswith(PERSON_PREFIX):
-            patient = self.ha_persons().get(new["patient_id"])
-            if patient is None and not (old and old["patient_id"] == new["patient_id"]):
-                raise MedikamenteError("Person nicht gefunden.")
-            new["patient_name"] = patient["name"] if patient else old["patient_name"]
-        else:
-            patient = self.get(PATIENTS, new["patient_id"], user_id)
-            new["patient_name"] = patient["name"]
-            refs.append(patient)
+        self._assign_patient(new, old, user_id)
+        if other := next(
+            (m for m in refs if m["patient_id"] not in (None, new["patient_id"])), None
+        ):
+            raise MedikamenteError(
+                f"{other['name']} ist {self.patient_name(other)} zugeordnet."
+            )
         if not new["private"] and (hidden := [r["name"] for r in refs if r["private"]]):
             raise MedikamenteError(
                 f"{', '.join(hidden)} ist privat und kann nur in einem "
@@ -280,13 +346,20 @@ class MedicationManager:
         now = dt_util.utcnow()
         old_items = {i["id"]: i for i in old["items"]} if old else {}
         resumed = bool(old) and new["active"] and not old["active"]
-        seen: set[str] = set()
+        # Neue Positionen bringen eine vorläufige ID mit, damit andere
+        # Positionen sich schon auf sie beziehen können.
+        ids: dict[str, str] = {}
         for item in new["items"]:
-            old_item = old_items.get(item.get("id", ""))
-            if old_item is None or item["id"] in seen:
-                item["id"] = uuid4().hex
-                old_item = None
-            seen.add(item["id"])
+            given = item.get("id") or uuid4().hex
+            if given in ids:
+                raise MedikamenteError("Position doppelt vorhanden.")
+            ids[given] = item["id"] = given if given in old_items else uuid4().hex
+        for item in new["items"]:
+            if item["schedule"] == "after":
+                item["after_item"] = ids.get(item["after_item"])
+        self._check_dependencies(new["items"])
+        for item in new["items"]:
+            old_item = old_items.get(item["id"])
             unchanged = (
                 old_item is not None
                 and not resumed
@@ -300,39 +373,83 @@ class MedicationManager:
 
         new["low_notified"] = old.get("low_notified", []) if old else []
         self.plans[new["id"]] = new
-        self._reconcile_pending(new)
-        if old and any(old[k] != new[k] for k in ("notify", "private", "discreet")):
+        open_ids = {d["id"] for d in self._doses_of(new["id"], PENDING)}
+        regroup = self._reconcile(new)
+        moved = bool(old) and any(
+            old[k] != new[k] for k in ("notify", "private", "discreet")
+        )
+        if moved:
+            self._clear_low(old)
+            new["low_notified"] = []
+        if moved or regroup:
             # Alte Nachrichten könnten nun am falschen Ort stehen: entfernen
             # und offene Einnahmen beim nächsten Durchlauf neu melden.
-            self._clear_all(old)
-            new["low_notified"] = []
-            for dose in self._doses_of(new["id"], PENDING):
-                dose["next_reminder"] = now.isoformat()
+            for dose_id in self.notifier.withdraw(open_ids) | open_ids:
+                dose = self.doses.get(dose_id)
+                if dose and dose["status"] == PENDING and not dose["snoozed"]:
+                    dose["next_reminder"] = now.isoformat()
         self._changed()
         return new["id"]
 
-    def _reconcile_pending(self, plan: dict[str, Any]) -> None:
-        """Offene Einnahmen an den geänderten Plan anpassen."""
+    @staticmethod
+    def _check_dependencies(items: list[dict[str, Any]]) -> None:
+        """Abhängigkeiten müssen innerhalb des Plans zu einem Anfang führen."""
+        by_id = {i["id"]: i for i in items}
+        for item in items:
+            current, seen = item, set()
+            while current["schedule"] == "after":
+                if current["id"] in seen:
+                    raise MedikamenteError(
+                        "Medikamente können nicht gegenseitig voneinander abhängen."
+                    )
+                seen.add(current["id"])
+                current = by_id.get(current["after_item"])
+                if current is None:
+                    raise MedikamenteError(
+                        "Bitte auswählen, nach welchem Medikament eingenommen wird."
+                    )
+
+    def _reconcile(self, plan: dict[str, Any]) -> bool:
+        """Offene Einnahmen an den geänderten Plan anpassen.
+
+        Liefert True, wenn sich eine Kategorie geändert hat.
+        """
         items = {i["id"]: i for i in plan["items"]}
-        for dose in self._doses_of(plan["id"], PENDING):
+        regroup = False
+        for dose in self._doses_of(plan["id"], PENDING, UPCOMING):
             item = items.get(dose["item_id"])
-            slot = None
+            amount = None
             if item and plan["active"]:
-                slot = next(
-                    (
-                        s
-                        for s in slots_on(item, date.fromisoformat(dose["date"]))
-                        if s.dose_id == dose["id"]
-                    ),
-                    None,
-                )
-            if slot is None:
+                if dose["after_dose"]:
+                    ref = self.doses.get(dose["after_dose"])
+                    if (
+                        item["schedule"] == "after"
+                        and ref
+                        and ref["item_id"] == item["after_item"]
+                    ):
+                        amount = item["amount"]
+                        base = datetime.fromisoformat(dose["after_base"])
+                        self._set_due(dose, self._after_slot(item, ref, base))
+                        if datetime.fromisoformat(dose["due"]) > dt_util.utcnow():
+                            dose["status"] = UPCOMING
+                else:
+                    amount = next(
+                        (
+                            s.amount
+                            for s in slots_on(item, date.fromisoformat(dose["date"]))
+                            if s.dose_id == dose["id"]
+                        ),
+                        None,
+                    )
+            if amount is None:
                 del self.doses[dose["id"]]
-                self._clear_if_done(plan, dose["slot"])
-            else:
-                dose["amount"] = slot.amount
-                dose["medication_id"] = item["medication_id"]
-                self._snapshot_medication(dose)
+                continue
+            dose["amount"] = amount
+            dose["medication_id"] = item["medication_id"]
+            regroup |= dose["category"] != item["category"]
+            dose["category"] = item["category"]
+            self._snapshot_medication(dose)
+        return regroup
 
     @callback
     def async_delete(self, user_id: str, kind: str, obj_id: str) -> None:
@@ -347,18 +464,19 @@ class MedicationManager:
                     "Kann nicht gelöscht werden, da es noch in einem Plan "
                     "verwendet wird."
                 )
+            if kind == PATIENTS and self._medications_of(obj_id):
+                raise MedikamenteError(
+                    "Kann nicht gelöscht werden, da noch Medikamente zugeordnet sind."
+                )
             del self.collection(kind)[obj_id]
         self._changed()
 
-    def _clear_all(self, plan: dict[str, Any]) -> None:
-        """Alle Benachrichtigungen eines Plans entfernen."""
-        for slot in {d["slot"] for d in self._doses_of(plan["id"], PENDING)}:
-            self.notifier.clear(plan, slot)
+    def _clear_low(self, plan: dict[str, Any]) -> None:
         for med_id in plan.get("low_notified", []):
             self.notifier.clear_low_stock(plan, med_id)
 
     def _delete_plan(self, plan: dict[str, Any]) -> None:
-        self._clear_all(plan)
+        self._clear_low(plan)
         for dose in self._doses_of(plan["id"]):
             del self.doses[dose["id"]]
         del self.plans[plan["id"]]
@@ -404,39 +522,50 @@ class MedicationManager:
         """
         if med["stock"] is None:
             return None
+        plans = [p for p in self.visible(PLANS, user_id) if p["active"]]
         items = [
-            i
-            for p in self.visible(PLANS, user_id)
-            if p["active"]
+            (p, i)
+            for p in plans
             for i in p["items"]
-            if i["medication_id"] == med["id"] and i["times"]
+            if i["medication_id"] == med["id"]
+            and self._root(p, i)["schedule"] != "as_needed"
         ]
         if not items:
             return None
-        item_ids = {i["id"] for i in items}
-        today = dt_util.now().date()
+        plan_ids = {p["id"] for p, _ in items}
+        item_ids = {i["id"] for _, i in items}
         # Überfälliges und heute noch Ausstehendes
-        need = sum(
-            d["amount"]
+        expected = [
+            d
             for d in self.doses.values()
-            if d["status"] == PENDING and d["item_id"] in item_ids
-        ) + sum(
-            s.amount
-            for i in items
-            for s in slots_on(i, today)
-            if s.dose_id not in self.doses
-        )
-        if need > med["stock"]:
+            if d["plan_id"] in plan_ids and d["status"] in (PENDING, UPCOMING)
+        ]
+        for plan in plans:
+            if plan["id"] in plan_ids:
+                expected += self._expected_today(plan)
+        need = sum(d["amount"] for d in expected if d["item_id"] in item_ids)
+        if need > med["stock"] + 1e-6:
             return 0
-        for count, day in enumerate(
-            days(today + timedelta(days=1), FORECAST_DAYS - 1), start=1
-        ):
-            need += sum(
-                t["amount"] for i in items if active_on(i, day) for t in i["times"]
-            )
+        tomorrow = dt_util.now().date() + timedelta(days=1)
+        for count, day in enumerate(days(tomorrow, FORECAST_DAYS - 1), start=1):
+            for plan, item in items:
+                root = self._root(plan, item)
+                if not active_on(root, day):
+                    continue
+                if item is root:
+                    need += sum(t["amount"] for t in item["times"])
+                else:
+                    need += item["amount"] * len(root["times"])
             if need > med["stock"] + 1e-6:
                 return count
         return FORECAST_DAYS
+
+    @staticmethod
+    def _root(plan: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+        """Position mit eigenem Zeitplan, von der diese letztlich abhängt."""
+        while item["schedule"] == "after":
+            item = next(i for i in plan["items"] if i["id"] == item["after_item"])
+        return item
 
     def is_low(self, med: dict[str, Any], user_id: str | None) -> bool:
         """Prüfen, ob nachbestellt werden sollte."""
@@ -476,13 +605,11 @@ class MedicationManager:
 
     # ---------------------------------------------------------------- Einnahmen
 
-    def _doses_of(
-        self, plan_id: str, status: str | None = None
-    ) -> list[dict[str, Any]]:
+    def _doses_of(self, plan_id: str, *status: str) -> list[dict[str, Any]]:
         return [
             d
             for d in self.doses.values()
-            if d["plan_id"] == plan_id and status in (None, d["status"])
+            if d["plan_id"] == plan_id and (not status or d["status"] in status)
         ]
 
     def _snapshot_medication(self, dose: dict[str, Any]) -> None:
@@ -492,36 +619,113 @@ class MedicationManager:
         dose["strength"] = med["strength"]
         dose["unit"] = med["unit"]
 
+    @staticmethod
+    def _set_due(dose: dict[str, Any], slot: Slot) -> None:
+        # Datum und Uhrzeit aus dem Schlüssel statt aus "due", damit auch bei
+        # der Zeitumstellung die geplante Uhrzeit erhalten bleibt.
+        dose["slot"] = slot.key
+        dose["due"] = slot.due.isoformat()
+        dose["date"] = f"{slot.key[:4]}-{slot.key[4:6]}-{slot.key[6:8]}"
+        dose["time"] = f"{slot.key[8:10]}:{slot.key[10:12]}"
+
     def _new_dose(
         self, plan: dict[str, Any], item: dict[str, Any], slot: Slot, status: str
     ) -> dict[str, Any]:
-        local = dt_util.as_local(slot.due)
-        as_needed = item["schedule"] == "as_needed"
         dose = {
             "id": slot.dose_id,
             "plan_id": plan["id"],
             "item_id": item["id"],
             "medication_id": item["medication_id"],
-            "slot": slot.key,
-            "due": slot.due.isoformat(),
-            # Aus dem Schlüssel statt aus "due", damit auch bei der
-            # Zeitumstellung die geplante Uhrzeit erhalten bleibt.
-            "date": local.date().isoformat()
-            if as_needed
-            else datetime.strptime(slot.key[:8], "%Y%m%d").date().isoformat(),
-            "time": local.strftime("%H:%M")
-            if as_needed
-            else f"{slot.key[8:10]}:{slot.key[10:]}",
             "amount": slot.amount,
-            "as_needed": as_needed,
+            "category": item["category"],
+            "as_needed": item["schedule"] == "as_needed",
+            # Nur bei Abhängigkeit: vorangehende Einnahme und deren Bestätigung
+            "after_dose": None,
+            "after_base": None,
             "status": status,
             "next_reminder": None,
+            "snoozed": False,
             "confirmed_at": None,
             "confirmed_by": None,
             "deducted": 0,
         }
+        self._set_due(dose, slot)
         self._snapshot_medication(dose)
         return dose
+
+    # ------------------------------------------------------------ Abhängigkeiten
+
+    @staticmethod
+    def _after_slot(item: dict[str, Any], ref: dict[str, Any], base: datetime) -> Slot:
+        """Zeitpunkt einer abhängigen Einnahme ab der Bestätigung der vorigen."""
+        due = (base + timedelta(minutes=item["after_minutes"])).replace(
+            second=0, microsecond=0
+        )
+        dose_id = hashlib.sha256(f"{item['id']}:{ref['id']}".encode()).hexdigest()[:32]
+        key = dt_util.as_local(due).strftime("%Y%m%d%H%M")
+        return Slot(dose_id, key, due, item["amount"])
+
+    def _dependents(
+        self, plan: dict[str, Any], ref: dict[str, Any], base: datetime, status: str
+    ) -> list[dict[str, Any]]:
+        """Noch nicht angelegte Einnahmen, die auf ref folgen."""
+        result = []
+        for item in plan["items"]:
+            if item["schedule"] != "after" or item["after_item"] != ref["item_id"]:
+                continue
+            slot = self._after_slot(item, ref, base)
+            if slot.dose_id in self.doses:
+                continue
+            dose = self._new_dose(plan, item, slot, status)
+            dose["after_dose"] = ref["id"]
+            result.append(dose)
+        return result
+
+    def _schedule_dependents(
+        self, plan: dict[str, Any], ref: dict[str, Any], base: datetime
+    ) -> None:
+        """Folgende Einnahmen ab dem tatsächlichen Zeitpunkt einplanen.
+
+        Auch nach "Auslassen", damit kein Medikament stillschweigend entfällt.
+        """
+        if not plan["active"]:
+            return
+        for dose in self._dependents(plan, ref, base, UPCOMING):
+            dose["after_base"] = base.isoformat()
+            self.doses[dose["id"]] = dose
+
+    def _remove_dependents(self, ref: dict[str, Any]) -> None:
+        """Folgende, noch nicht bestätigte Einnahmen verwerfen."""
+        for dose in list(self.doses.values()):
+            if dose["after_dose"] == ref["id"] and dose["status"] in (
+                PENDING,
+                UPCOMING,
+            ):
+                del self.doses[dose["id"]]
+
+    def _expected_today(self, plan: dict[str, Any]) -> list[dict[str, Any]]:
+        """Heute geplante, noch nicht angelegte Einnahmen."""
+        if not plan["active"]:
+            return []
+        now = dt_util.utcnow()
+        today = dt_util.now().date()
+        result = [
+            self._new_dose(plan, item, slot, UPCOMING)
+            for item in plan["items"]
+            for slot in slots_on(item, today)
+            if slot.dose_id not in self.doses
+        ]
+        # Was auf noch nicht Bestätigtes folgt, hat nur eine geschätzte Uhrzeit.
+        queue = result + self._doses_of(plan["id"], PENDING, UPCOMING)
+        while queue:
+            ref = queue.pop()
+            base = max(datetime.fromisoformat(ref["due"]), now)
+            following = self._dependents(plan, ref, base, UPCOMING)
+            result = result + following
+            queue.extend(following)
+        return result
+
+    # ----------------------------------------------------------------- Zeitablauf
 
     @callback
     def async_tick(self, now: datetime | None = None) -> None:
@@ -546,7 +750,21 @@ class MedicationManager:
                         self._fire(plan, dose)
                         changed = True
 
-            changed |= self._process_open(plan, now)
+            for dose in self._doses_of(plan["id"], UPCOMING):
+                if datetime.fromisoformat(dose["due"]) <= now:
+                    dose["status"] = PENDING
+                    dose["next_reminder"] = now.isoformat()
+                    self._fire(plan, dose)
+                    changed = True
+
+            if hours := plan["missed_after"]:
+                for dose in self._doses_of(plan["id"], PENDING):
+                    due = datetime.fromisoformat(dose["due"])
+                    if now >= due + timedelta(hours=hours):
+                        self._miss(plan, dose)
+                        changed = True
+
+        changed |= self._remind(now)
 
         oldest = (today - timedelta(days=HISTORY_DAYS)).isoformat()
         for dose in list(self.doses.values()):
@@ -555,46 +773,62 @@ class MedicationManager:
                 changed = True
 
         if changed:
+            self.notifier.sync(self.doses)
             self._store.async_delay_save(self._data, 1)
         # Auch ohne Änderung: Tageswechsel und "nächste Einnahme" wandern weiter.
         self.async_update_listeners()
         self._check_low_stock()
 
-    def _process_open(self, plan: dict[str, Any], now: datetime) -> bool:
-        """Verpasste Einnahmen markieren und fällige Erinnerungen senden."""
-        changed = False
-        groups: dict[str, list[dict[str, Any]]] = {}
-        for dose in self._doses_of(plan["id"], PENDING):
-            due = datetime.fromisoformat(dose["due"])
-            if (hours := plan["missed_after"]) and now >= due + timedelta(hours=hours):
-                dose["status"] = MISSED
-                dose["next_reminder"] = None
-                self._fire(plan, dose)
-                self._clear_if_done(plan, dose["slot"])
-                changed = True
-            else:
-                groups.setdefault(dose["slot"], []).append(dose)
+    def _miss(self, plan: dict[str, Any], dose: dict[str, Any]) -> None:
+        """Als nicht bestätigt führen - samt allem, was darauf gefolgt wäre."""
+        dose["status"] = MISSED
+        dose["next_reminder"] = None
+        self._fire(plan, dose)
+        due = datetime.fromisoformat(dose["due"])
+        for following in self._dependents(plan, dose, due, MISSED):
+            self.doses[following["id"]] = following
+            self._miss(plan, following)
 
-        for slot, doses in groups.items():
-            if not any(
-                d["next_reminder"] and datetime.fromisoformat(d["next_reminder"]) <= now
-                for d in doses
-            ):
+    def _remind(self, now: datetime) -> bool:
+        """Fällige Erinnerungen senden.
+
+        Einnahmen zur selben Uhrzeit mit derselben Kategorie werden über alle
+        Pläne hinweg zusammengefasst, solche ohne Kategorie nur je Plan.
+        """
+        groups: dict[str, list[Entry]] = {}
+        for dose in self.doses.values():
+            if dose["status"] != PENDING:
                 continue
-            self.notifier.remind(plan, self.patient_name(plan), slot, doses)
-            repeat = plan["repeat_minutes"]
-            following = (
-                (now + timedelta(minutes=repeat)).isoformat() if repeat else None
+            plan = self.plans[dose["plan_id"]]
+            category = dose["category"].casefold()
+            key = f"category:{category}" if category else f"plan:{plan['id']}"
+            due = dose["next_reminder"]
+            groups.setdefault(f"{dose['slot']}:{key}", []).append(
+                Entry(
+                    plan,
+                    self.patient_name(plan),
+                    dose,
+                    bool(due) and datetime.fromisoformat(due) <= now,
+                )
             )
-            for dose in doses:
-                dose["next_reminder"] = following
+
+        changed = False
+        for key, entries in groups.items():
+            triggered = [e for e in entries if e.triggered]
+            if not triggered:
+                continue
+            for entry in triggered:
+                repeat = entry.plan["repeat_minutes"]
+                entry.dose["snoozed"] = False
+                entry.dose["next_reminder"] = (
+                    (now + timedelta(minutes=repeat)).isoformat() if repeat else None
+                )
+            # Verschobenes nicht vorzeitig wieder anzeigen
+            self.notifier.remind(
+                key, [e for e in entries if not e.dose["snoozed"]], self.doses
+            )
             changed = True
         return changed
-
-    def _clear_if_done(self, plan: dict[str, Any], slot: str) -> None:
-        """Benachrichtigung entfernen, sobald nichts mehr offen ist."""
-        if not any(d["slot"] == slot for d in self._doses_of(plan["id"], PENDING)):
-            self.notifier.clear(plan, slot)
 
     def _fire(self, plan: dict[str, Any], dose: dict[str, Any]) -> None:
         """Ereignis für Automationen - nie für private Pläne."""
@@ -621,14 +855,10 @@ class MedicationManager:
         """Plan und Einnahme holen; künftige Einnahmen von heute anlegen."""
         if dose := self.doses.get(dose_id):
             return self.get(PLANS, dose["plan_id"], user_id), dose
-        today = dt_util.now().date()
         for plan in self.visible(PLANS, user_id):
-            if not plan["active"]:
-                continue
-            for item in plan["items"]:
-                for slot in slots_on(item, today):
-                    if slot.dose_id == dose_id:
-                        return plan, self._new_dose(plan, item, slot, UPCOMING)
+            for dose in self._expected_today(plan):
+                if dose["id"] == dose_id:
+                    return plan, dose
         raise MedikamenteError("Einnahme nicht gefunden.")
 
     async def async_dose_action(
@@ -650,29 +880,49 @@ class MedicationManager:
         user_id: str | None,
         plan_id: str,
         action: str,
-        *,
-        slot: str | None = None,
         minutes: int | None = None,
-        trusted: bool = False,
-    ) -> int:
-        """Aktion auf alle offenen Einnahmen eines Plans (bzw. Zeitpunkts).
+    ) -> None:
+        """Aktion auf alle offenen Einnahmen eines Plans anwenden."""
+        self.get(PLANS, plan_id, user_id)
+        await self._apply_all(
+            user_id,
+            {d["id"] for d in self._doses_of(plan_id, PENDING)},
+            action,
+            minutes,
+        )
 
-        trusted: Antwort auf eine Benachrichtigung, deren Empfänger der
-        Ersteller selbst ausgewählt hat - auch für private Pläne zulässig.
+    async def async_confirm_sent(
+        self, user_id: str | None, token: str, action: str
+    ) -> None:
+        """Antwort auf eine Benachrichtigung.
+
+        Ohne Prüfung der Sichtbarkeit, da der Ersteller des Plans die Empfänger
+        selbst ausgewählt hat und nur sie die Kennung kennen.
         """
+        if record := self.notifier.sent.get(token):
+            await self._apply_all(user_id, set(record["doses"]), action)
+
+    async def _apply_all(
+        self,
+        user_id: str | None,
+        dose_ids: set[str],
+        action: str,
+        minutes: int | None = None,
+    ) -> None:
         name = await self._user_name(user_id)
-        plan = self.plans.get(plan_id) if trusted else self.get(PLANS, plan_id, user_id)
-        if plan is None:
-            return 0
-        doses = [
-            d for d in self._doses_of(plan_id, PENDING) if slot in (None, d["slot"])
-        ]
-        for dose in doses:
-            self._apply(plan, dose, action, user_id=user_id, name=name, minutes=minutes)
-        if doses:
-            self._changed()
-            self._check_low_stock()
-        return len(doses)
+        # Erst nach dem Warten nachsehen, was noch offen ist.
+        for dose in [d for i in dose_ids if (d := self.doses.get(i))]:
+            if dose["status"] == PENDING:
+                self._apply(
+                    self.plans[dose["plan_id"]],
+                    dose,
+                    action,
+                    user_id=user_id,
+                    name=name,
+                    minutes=minutes,
+                )
+        self._changed()
+        self._check_low_stock()
 
     async def _user_name(self, user_id: str | None) -> str | None:
         if user_id is None:
@@ -696,14 +946,18 @@ class MedicationManager:
                 raise MedikamenteError("Diese Einnahme ist nicht offen.")
             delay = timedelta(minutes=minutes or plan["snooze_minutes"])
             dose["next_reminder"] = (now + delay).isoformat()
-            # Alle Geräte ruhig stellen, bis die Erinnerung erneut kommt.
-            self.notifier.clear(plan, dose["slot"])
+            dose["snoozed"] = True
             return
         if action == dose["status"]:
             return  # z. B. hat bereits jemand anderes bestätigt
 
         self._refund(dose)
+        previous = dose["status"]
         if action == RESET:
+            self._remove_dependents(dose)
+            if dose["after_dose"]:
+                self._reset_dependent(plan, dose)
+                return
             due = datetime.fromisoformat(dose["due"])
             if dose["as_needed"] or due > now:
                 self.doses.pop(dose["id"], None)
@@ -720,10 +974,28 @@ class MedicationManager:
             if action == TAKEN:
                 self._deduct(dose)
             self.doses[dose["id"]] = dose
-            self._clear_if_done(plan, dose["slot"])
+            # Nachträglich Bestätigtes löst keine Folgeerinnerungen mehr aus.
+            if previous != MISSED:
+                self._remove_dependents(dose)
+                self._schedule_dependents(plan, dose, now)
         else:
             raise MedikamenteError("Unbekannte Aktion.")
         self._fire(plan, dose)
+
+    def _reset_dependent(self, plan: dict[str, Any], dose: dict[str, Any]) -> None:
+        """Abhängige Einnahme auf den Stand vor der Bestätigung bringen."""
+        self.doses.pop(dose["id"], None)
+        ref = self.doses.get(dose["after_dose"])
+        if ref is None:
+            return
+        if ref["status"] == MISSED:
+            dose["status"] = MISSED
+            dose["confirmed_at"] = dose["confirmed_by"] = None
+            self.doses[dose["id"]] = dose
+        elif ref["confirmed_at"]:
+            self._schedule_dependents(
+                plan, ref, datetime.fromisoformat(ref["confirmed_at"])
+            )
 
     def _deduct(self, dose: dict[str, Any]) -> None:
         med = self.medications.get(dose["medication_id"])
@@ -747,7 +1019,9 @@ class MedicationManager:
         if item is None or item["schedule"] != "as_needed":
             raise MedikamenteError("Bedarfsmedikament nicht gefunden.")
         now = dt_util.utcnow()
-        slot = Slot(uuid4().hex, now.strftime("%Y%m%d%H%M%S%f"), now, amount)
+        slot = Slot(
+            uuid4().hex, dt_util.as_local(now).strftime("%Y%m%d%H%M"), now, amount
+        )
         dose = self._new_dose(plan, item, slot, UPCOMING)
         self._apply(plan, dose, TAKEN, user_id=user_id, name=name, minutes=None)
         self._changed()
@@ -764,6 +1038,10 @@ class MedicationManager:
         if not plan["active"]:
             return None
         now = dt_util.utcnow()
+        following = [
+            datetime.fromisoformat(d["due"])
+            for d in self._doses_of(plan["id"], UPCOMING)
+        ]
         for day in days(dt_util.now().date(), FORECAST_DAYS):
             upcoming = [
                 s.due
@@ -772,8 +1050,8 @@ class MedicationManager:
                 if s.due > now and s.dose_id not in self.doses
             ]
             if upcoming:
-                return min(upcoming)
-        return None
+                return min(upcoming + following)
+        return min(following, default=None)
 
     def _export(self, obj: dict[str, Any], user_id: str) -> dict[str, Any]:
         result = {k: v for k, v in obj.items() if k not in ("owner_id", "low_notified")}
@@ -791,19 +1069,13 @@ class MedicationManager:
             for d in self.doses.values()
             if d["plan_id"] in plan_ids
             and (
-                d["status"] == PENDING
+                d["status"] in (PENDING, UPCOMING)
                 or d["date"] == today.isoformat()
                 or (d["status"] == MISSED and d["date"] == yesterday)
             )
         ]
-        doses += [
-            self._new_dose(p, i, s, UPCOMING)
-            for p in plans
-            if p["active"]
-            for i in p["items"]
-            for s in slots_on(i, today)
-            if s.dose_id not in self.doses
-        ]
+        for plan in plans:
+            doses += self._expected_today(plan)
         persons = [
             {
                 **{k: v for k, v in p.items() if k != "user_id"},
@@ -822,6 +1094,7 @@ class MedicationManager:
                 MEDICATIONS: [
                     {
                         **self._export(m, user_id),
+                        "patient_name": self.patient_name(m) if m["patient_id"] else "",
                         "days_left": self.days_left(m, user_id),
                         "low": self.is_low(m, user_id),
                     }
@@ -846,7 +1119,7 @@ class MedicationManager:
                 for d in self.doses.values()
                 if d["plan_id"] in plan_ids
                 and d["date"] >= first
-                and d["status"] != PENDING
+                and d["status"] not in (PENDING, UPCOMING)
             ),
             key=lambda d: d["due"],
             reverse=True,

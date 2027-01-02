@@ -1,5 +1,6 @@
 """Tests der Integration."""
 
+import json
 import logging
 from datetime import date, datetime
 
@@ -9,8 +10,12 @@ from homeassistant.core import Context
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_capture_events
+from pytest_homeassistant_custom_component.common import (
+    async_capture_events,
+    async_mock_service,
+)
 
 from custom_components.medikamente.manager import MedikamenteError
 from custom_components.medikamente.schedule import active_on, slots_on
@@ -110,7 +115,7 @@ async def test_wall_clock_across_dst(hass, entry):
 
 async def test_reminder_repeats_until_confirmed(hass, manager, phone, go):
     med = add_med(manager)
-    plan = add_plan(manager, add_pet(manager), [item(med)])
+    add_plan(manager, add_pet(manager), [item(med)])
     await go("2026-03-02 07:59:00")
     assert not phone
 
@@ -136,7 +141,6 @@ async def test_reminder_repeats_until_confirmed(hass, manager, phone, go):
     assert (dose["status"], dose["confirmed_by"]) == ("taken", "Ben")
     assert manager.medications[med]["stock"] == 8
     assert cleared(phone) == [first["data"]["tag"]]
-    assert plan in first["data"]["tag"]
 
     await go("2026-03-02 09:00:00")
     assert len(reminders(phone)) == 2
@@ -240,6 +244,180 @@ async def test_stock_forecast_and_warning(hass, manager, phone, go):
     manager.async_adjust_stock("anna", med, delta=50)
     await go("2026-03-03 08:02:00")
     assert cleared(phone)[-1].endswith(f"low_{med}")
+
+
+async def test_category_groups_across_plans(hass, manager, phone, go):
+    tablet = async_mock_service(hass, "notify", "mobile_app_tablet")
+    a, b, c = (add_med(manager, name=n) for n in ("Ibuprofen", "Metformin", "Zink"))
+    anna = add_pet(manager, name="Anna", type="person")
+    add_plan(
+        manager,
+        add_pet(manager),
+        [item(a, category="Zum Essen"), item(c, category="Nüchtern")],
+        notify=["mobile_app_handy", "mobile_app_tablet"],
+    )
+    add_plan(manager, anna, [item(b, category="zum essen")], name="P", private=True)
+    await go("2026-03-02 08:00:00")
+
+    sent = {r["title"]: r for r in reminders(phone)}
+    assert set(sent) == {
+        "💊 Zum Essen um 08:00 Uhr",
+        "💊 Bello: Nüchtern um 08:00 Uhr",
+    }
+    together = sent["💊 Zum Essen um 08:00 Uhr"]
+    assert together["message"] == (
+        "Bello: 2 Tabletten Ibuprofen\nAnna: 2 Tabletten Metformin"
+    )
+    # Das Tablet ist für den privaten Plan nicht ausgewählt
+    assert "Metformin" not in str([r["message"] for r in reminders(tablet)])
+
+    action = together["data"]["actions"][0]["action"]
+    hass.bus.async_fire("mobile_app_notification_action", {"action": action})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    status = {d["medication_name"]: d["status"] for d in doses(manager)}
+    assert status == {"Ibuprofen": "taken", "Metformin": "taken", "Zink": "pending"}
+    assert cleared(phone) == cleared(tablet) == [together["data"]["tag"]]
+
+
+async def test_snoozed_dose_stays_out_of_group(hass, manager, phone, go):
+    a, b = (add_med(manager, name=n) for n in ("A", "B"))
+    add_plan(manager, add_pet(manager), [item(a), item(b)])
+    await go("2026-03-02 08:00:00")
+    first = next(d for d in doses(manager) if d["medication_name"] == "A")
+    await manager.async_dose_action("anna", first["id"], "snooze", 60)
+    await go("2026-03-02 08:15:00")
+    assert reminders(phone)[-1]["message"] == "2 Tabletten B"
+    await go("2026-03-02 09:00:00")
+    assert "2 Tabletten A" in reminders(phone)[-1]["message"]
+
+
+def chain(manager, **kw):
+    """L-Thyroxin um 8 Uhr, Eisen eine Stunde danach."""
+    thyroxin = add_med(manager, name="L-Thyroxin")
+    iron = add_med(manager, name="Eisen")
+    plan = add_plan(
+        manager,
+        add_pet(manager),
+        [
+            item(thyroxin, id="neu-1"),
+            item(iron, id="neu-2", schedule="after", after_item="neu-1", amount=1),
+        ],
+        **kw,
+    )
+    return plan, iron
+
+
+def by_name(manager, name):
+    return next(d for d in doses(manager) if d["medication_name"] == name)
+
+
+async def test_dependent_dose_follows_confirmation(hass, manager, phone, go):
+    plan, iron = chain(manager)
+    assert manager.days_left(manager.medications[iron], None) == 10
+    assert by_name(manager, "Eisen")["time"] == "09:00"
+    await go("2026-03-02 08:00:00")
+    await go("2026-03-02 09:10:00")
+    # Solange L-Thyroxin offen ist, wird an Eisen nicht erinnert
+    assert not any("Eisen" in r["message"] for r in reminders(phone))
+    assert by_name(manager, "Eisen")["status"] == "upcoming"
+
+    first = by_name(manager, "L-Thyroxin")["id"]
+    await manager.async_dose_action("anna", first, "taken")
+    await go("2026-03-02 10:09:00")
+    assert by_name(manager, "Eisen")["status"] == "upcoming"
+    await go("2026-03-02 10:10:00")
+    assert reminders(phone)[-1]["message"] == "1 Tablette Eisen"
+
+    # Rückgängig: die Folgeeinnahme wartet wieder
+    await manager.async_dose_action("anna", first, "reset")
+    assert by_name(manager, "Eisen")["status"] == "upcoming"
+    await manager.async_dose_action("anna", first, "taken")
+    second = by_name(manager, "Eisen")
+    assert second["time"] == "11:10"
+    await manager.async_dose_action("anna", second["id"], "taken")
+    assert manager.medications[iron]["stock"] == 9
+    await manager.async_dose_action("anna", second["id"], "reset")
+    assert by_name(manager, "Eisen")["time"] == "11:10"
+    assert manager.medications[iron]["stock"] == 10
+
+    # Geänderter Abstand gilt sofort
+    items = [dict(i) for i in manager.plans[plan]["items"]]
+    for i in items:
+        i["times"] = [{"time": t["time"], "amount": t["amount"]} for t in i["times"]]
+    items[1]["after_minutes"] = 120
+    add_plan(manager, manager.plans[plan]["patient_id"], items, id=plan)
+    assert by_name(manager, "Eisen")["time"] == "12:10"
+
+
+async def test_dependent_dose_after_skip_and_miss(hass, manager, go):
+    chain(manager, missed_after=2)
+    await go("2026-03-02 08:00:00")
+    await manager.async_dose_action(
+        "anna", by_name(manager, "L-Thyroxin")["id"], "skipped"
+    )
+    await go("2026-03-02 09:00:00")
+    assert by_name(manager, "Eisen")["status"] == "pending"
+    await go("2026-03-03 08:00:00")
+    await go("2026-03-03 10:00:00")
+    today = [d for d in doses(manager) if d["date"] == "2026-03-03"]
+    assert [d["status"] for d in today] == ["missed", "missed"]
+
+
+async def test_dependency_must_be_valid(hass, manager):
+    med = add_med(manager)
+    pet = add_pet(manager)
+    with pytest.raises(MedikamenteError, match="auswählen"):
+        add_plan(manager, pet, [item(med, schedule="after", after_item="x")])
+    loop = [
+        item(med, id="a", schedule="after", after_item="b"),
+        item(med, id="b", schedule="after", after_item="a"),
+    ]
+    with pytest.raises(MedikamenteError, match="gegenseitig"):
+        add_plan(manager, pet, loop)
+
+
+async def test_medication_assigned_to_patient(hass, manager):
+    bello, mia = add_pet(manager), add_pet(manager, name="Mia")
+    secret = add_pet(manager, name="Geheim", private=True)
+    med = add_med(manager, patient_id=bello)
+    add_plan(manager, bello, [item(med)])
+    with pytest.raises(MedikamenteError, match="Bello zugeordnet"):
+        add_plan(manager, mia, [item(med)])
+    with pytest.raises(MedikamenteError, match="jemand anderen"):
+        add_med(manager, id=med, patient_id=mia)
+    with pytest.raises(MedikamenteError, match="ist privat"):
+        add_med(manager, patient_id=secret)
+    other = add_med(manager, patient_id=mia)
+    with pytest.raises(MedikamenteError, match="Medikamente zugeordnet"):
+        manager.async_delete("anna", "patients", mia)
+    with pytest.raises(MedikamenteError, match="nicht privat sein"):
+        add_pet(manager, id=mia, name="Mia", private=True)
+    meds = {m["id"]: m for m in manager.snapshot("ben")["medications"]}
+    assert meds[other]["patient_name"] == "Mia"
+
+
+async def test_upgrade_from_first_version(hass, entry, manager, phone, go):
+    add_plan(manager, add_pet(manager), [item(add_med(manager))])
+    await go("2026-03-02 08:00:00")
+    data = json.loads(json.dumps(manager._data()))
+    del data["sent"]
+    for med in data["medications"].values():
+        del med["patient_id"], med["patient_name"]
+    for plan in data["plans"].values():
+        for i in plan["items"]:
+            del i["category"], i["after_item"], i["after_minutes"]
+    for dose in data["doses"].values():
+        for key in ("category", "after_dose", "after_base", "snoozed"):
+            del dose[key]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await Store(hass, 1, "medikamente").async_save(data)
+    phone.clear()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    # Alte Nachricht (mit ungültigen Knöpfen) ersetzt
+    plan = next(iter(data["plans"]))
+    assert cleared(phone) == [f"medikamente_{plan}_202603020800"]
+    assert len(reminders(phone)) == 1
 
 
 async def test_private_is_invisible_to_others(hass, manager, phone, go, caplog):

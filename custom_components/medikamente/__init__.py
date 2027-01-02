@@ -119,10 +119,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MedikamenteConfigEntry) 
 
     async def on_notification_action(event: Event) -> None:
         if parsed := parse_action(str(event.data.get("action", ""))):
-            action, plan_id, slot = parsed
-            await manager.async_confirm_open(
-                event.context.user_id, plan_id, action, slot=slot, trusted=True
-            )
+            action, token = parsed
+            await manager.async_confirm_sent(event.context.user_id, token, action)
 
     entry.async_on_unload(
         hass.bus.async_listen("mobile_app_notification_action", on_notification_action)
@@ -143,7 +141,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MedikamenteConfigEntry) 
             manager.async_tick(now)
 
         entry.async_on_unload(async_track_time_change(hass, tick, second=0))
-        manager.async_tick()
+        manager.async_start()
 
     entry.async_on_unload(async_at_started(hass, started))
 

@@ -67,6 +67,8 @@ MEDICATION = vol.Schema(
         vol.Optional("strength", default=""): TEXT,
         vol.Optional("unit", default=""): TEXT,
         vol.Optional("note", default=""): TEXT,
+        # Ohne Zuordnung für alle auswählbar
+        vol.Optional("patient_id", default=None): vol.Any(None, ID),
         vol.Optional("stock", default=None): vol.Any(None, NUMBER),
         vol.Optional("package_size", default=None): vol.Any(None, AMOUNT),
         vol.Optional("min_stock", default=None): vol.Any(None, NUMBER),
@@ -83,7 +85,9 @@ def _check_item(item: dict[str, Any]) -> dict[str, Any]:
     times = [t["time"] for t in item["times"]]
     if len(times) != len(set(times)):
         raise vol.Invalid("Uhrzeit doppelt vergeben")
-    if item["schedule"] == "as_needed":
+    if item["schedule"] != "after":
+        item["after_item"] = None
+    if item["schedule"] in ("as_needed", "after"):
         item["times"] = []
     elif not times:
         raise vol.Invalid("Mindestens eine Uhrzeit ist nötig")
@@ -101,7 +105,7 @@ ITEM = vol.All(
             vol.Optional("id"): ID,
             vol.Required("medication_id"): ID,
             vol.Required("schedule"): vol.In(
-                ["daily", "weekdays", "interval", "cycle", "as_needed"]
+                ["daily", "weekdays", "interval", "cycle", "after", "as_needed"]
             ),
             vol.Optional("weekdays", default=list): [
                 vol.All(int, vol.Range(min=0, max=6))
@@ -122,7 +126,16 @@ ITEM = vol.All(
                     {vol.Required("time"): _time, vol.Required("amount"): AMOUNT}
                 )
             ],
-            # Übliche Menge bei Bedarfsmedikation
+            # Gleiche Kategorie und Uhrzeit = eine gemeinsame Erinnerung
+            vol.Optional("category", default=""): vol.All(
+                str, vol.Strip, vol.Length(max=100)
+            ),
+            # Zeitlicher Abstand zu einer anderen Position desselben Plans
+            vol.Optional("after_item", default=None): vol.Any(None, ID),
+            vol.Optional("after_minutes", default=60): vol.All(
+                int, vol.Range(min=1, max=2880)
+            ),
+            # Menge bei Bedarfs- und abhängiger Medikation
             vol.Optional("amount", default=1): AMOUNT,
             vol.Optional("note", default=""): TEXT,
         }
