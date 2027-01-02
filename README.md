@@ -72,13 +72,17 @@ der Oberfläche.
 
 Das Medikament muss in einem Plan auf „Bei Bedarf“ stehen.
 
-- **Mit Eingabe der Menge** (z. B. Insulin): In der Oberfläche unter *Heute → Einnahme erfassen →
-  Auf den Startbildschirm legen* den Pfad kopieren. In der Home-Assistant-App unter
-  *Einstellungen → Companion App → Verknüpfungen verwalten* eine angeheftete Verknüpfung mit diesem
-  Pfad anlegen. Ein Tipp öffnet direkt die Eingabe.
-- **Mit fester Menge:** Das Aktions-Widget der App mit `medikamente.take` belegen, z. B.
-  `medication: Ibuprofen` und `amount: 1`. Jeder Tipp wird sofort und ohne Rückfrage gebucht.
-  Versehentliches lässt sich in der Oberfläche rückgängig machen.
+Alle Vorlagen zum Kopieren stehen in der Oberfläche unter *Heute → Einnahme
+erfassen → Auf den Startbildschirm legen*.
+
+- **Widget zum Erfassen** (z. B. Insulin): Aktions-Widget mit `medikamente.ask` und dem Namen des
+  Medikaments. Ein Tipp schickt eine Benachrichtigung mit Eingabefeld auf deine eigenen Handys. Die
+  Antwort wird erfasst und bestätigt, mit „Rückgängig“. Ungültige Eingaben werden nicht gebucht.
+- **Widget zur Anzeige:** Template-Widget mit letzter Einnahme, Anzahl von heute und Bestand. Es liest
+  den Sensor „Letzte Einnahme“, den es nur für nicht private Pläne und Medikamente gibt.
+- **Verknüpfung:** Öffnet direkt die Eingabe in der Oberfläche.
+- **Feste Menge:** Aktions-Widget mit `medikamente.take`, z. B. `medication: Ibuprofen` und
+  `amount: 1`. Jeder Tipp wird sofort und ohne Rückfrage gebucht.
 
 ## Was „privat“ bedeutet
 
@@ -100,10 +104,10 @@ Nicht private Einträge können alle angemeldeten Nutzer sehen und bearbeiten.
 
 Für nicht private Einträge gibt es:
 
-- **Entitäten:** je Medikament Bestand, Reichweite und „Bestand niedrig“; je Plan „Einnahme
+- **Entitäten:** je Medikament Bestand, Reichweite, letzte Einnahme und „Bestand niedrig“; je Plan „Einnahme
   offen“, „Nächste Einnahme“ und ein Taster zum Bestätigen (z. B. für NFC-Tags).
-- **Aktionen:** `medikamente.confirm`, `medikamente.take` (Bedarfsmedikament erfassen) und
-  `medikamente.adjust_stock`.
+- **Aktionen:** `medikamente.confirm`, `medikamente.take` (Bedarfsmedikament erfassen),
+  `medikamente.ask` (Menge per Benachrichtigung abfragen) und `medikamente.adjust_stock`.
 - **Ereignis** `medikamente_dose` mit `status` (`pending`, `taken`, `skipped`, `missed`),
   `plan`, `person`, `medication`, `amount`, `unit` und `due`.
 

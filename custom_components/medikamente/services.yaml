@@ -39,6 +39,20 @@ take:
     plan:
       selector:
         text:
+ask:
+  fields:
+    medication:
+      required: true
+      example: "Insulin"
+      selector:
+        text:
+    plan:
+      selector:
+        text:
+    device:
+      example: "mobile_app_handy"
+      selector:
+        text:
 adjust_stock:
   fields:
     medication:

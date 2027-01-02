@@ -35,6 +35,9 @@
       },
       "stock": {
         "name": "Stock"
+      },
+      "last_taken": {
+        "name": "Last taken"
       }
     }
   },
@@ -99,6 +102,24 @@
         "plan": {
           "name": "Plan",
           "description": "Name or ID of the plan. Only needed if several plans contain the medication as needed."
+        }
+      }
+    },
+    "ask": {
+      "name": "Ask for amount by notification",
+      "description": "Asks for the amount of an as-needed medication on the phone and logs the reply.",
+      "fields": {
+        "medication": {
+          "name": "Medication",
+          "description": "Name or ID of the medication."
+        },
+        "plan": {
+          "name": "Plan",
+          "description": "Only needed if several plans contain the medication as needed."
+        },
+        "device": {
+          "name": "Phone",
+          "description": "Name of the notify service, e.g. mobile_app_phone. Defaults to your own phones."
         }
       }
     }

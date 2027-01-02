@@ -22,6 +22,9 @@
       },
       "stock": {
         "default": "mdi:package-variant-closed"
+      },
+      "last_taken": {
+        "default": "mdi:history"
       }
     }
   },
@@ -34,6 +37,9 @@
     },
     "take": {
       "service": "mdi:pill"
+    },
+    "ask": {
+      "service": "mdi:message-question"
     }
   }
 }

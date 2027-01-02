@@ -35,6 +35,9 @@
       },
       "stock": {
         "name": "Bestand"
+      },
+      "last_taken": {
+        "name": "Letzte Einnahme"
       }
     }
   },
@@ -99,6 +102,24 @@
         "plan": {
           "name": "Plan",
           "description": "Name oder ID des Plans. Nur nötig, wenn das Medikament in mehreren Plänen bei Bedarf vorkommt."
+        }
+      }
+    },
+    "ask": {
+      "name": "Menge per Benachrichtigung abfragen",
+      "description": "Fragt auf dem Handy nach der Menge eines Bedarfsmedikaments und erfasst die Antwort.",
+      "fields": {
+        "medication": {
+          "name": "Medikament",
+          "description": "Name oder ID des Medikaments."
+        },
+        "plan": {
+          "name": "Plan",
+          "description": "Nur nötig, wenn das Medikament in mehreren Plänen bei Bedarf vorkommt."
+        },
+        "device": {
+          "name": "Handy",
+          "description": "Name des notify-Dienstes, z. B. mobile_app_handy. Ohne Angabe die eigenen Handys."
         }
       }
     }
