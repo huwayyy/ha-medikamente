@@ -35,6 +35,10 @@ def active_on(item: dict[str, Any], day: date) -> bool:
             return day.weekday() in item["weekdays"]
         case "interval":
             return offset % item["interval_days"] == 0
+        case "after":
+            # Nur der Tagesrhythmus; die Uhrzeit ergibt sich aus der Bestätigung
+            # der vorangehenden Einnahme.
+            return offset % item["after_every_days"] == 0
         case "cycle":
             return offset % (item["days_on"] + item["days_off"]) < item["days_on"]
     return False  # Bedarfsmedikation
