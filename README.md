@@ -56,9 +56,10 @@ steht; einzeln geht es in der Oberfläche. Ohne Kategorie wird je Plan zusammeng
 ### Abstand zu einem anderen Medikament
 
 Mit „Nach einem anderen“ wird z. B. eine Stunde nach einem anderen Medikament **desselben
-Plans** erinnert. Die Zeit läuft ab der tatsächlichen Bestätigung, auch bei „Auslassen“. Wird
-das erste Medikament gar nicht bestätigt, gelten nach Ablauf der Frist beide als *nicht
-bestätigt*.
+Plans** erinnert. Die Zeit läuft ab der tatsächlichen Bestätigung, auch bei „Auslassen“.
+Das geht auch nur alle X Tage und, wenn das erste Medikament mehrmals täglich genommen wird,
+wahlweise nur nach einer bestimmten Uhrzeit. Wird das erste Medikament gar nicht bestätigt,
+gelten nach Ablauf der Frist beide als *nicht bestätigt*.
 
 ### Empfänger
 

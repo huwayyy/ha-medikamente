@@ -334,7 +334,8 @@ class MedikamentePanel extends HTMLElement {
   _afterText(plan, item) {
     const ref = plan.items.find((i) => i.id === item.after_item);
     const med = ref && this._med(ref.medication_id);
-    return `${duration(item.after_minutes)} nach ${med ? medTitle(med.name, med.strength) : "einem anderen Medikament"}`;
+    return [`${duration(item.after_minutes)} nach ${med ? medTitle(med.name, med.strength) : "einem anderen Medikament"}`,
+      item.after_time && `(${item.after_time} Uhr)`].filter(Boolean).join(" ");
   }
 
   _asNeeded(plan, item) {
@@ -519,13 +520,26 @@ class MedikamentePanel extends HTMLElement {
     const category = h("input", { maxlength: 100, value: item?.category || "", list: "categories", placeholder: "z. B. Zum Essen" });
     const after = h("select", { required: true });
     let afterValue = item?.after_item;
-    after.addEventListener("change", () => { afterValue = after.value; });
+    const afterTime = h("select");
+    let afterTimeValue = item?.after_time || "";
+    const afterTimeField = field("Nach welcher Einnahme", afterTime);
+    const everyDays = h("input", { type: "number", min: 1, max: 365, required: true, value: item?.after_every_days ?? 1 });
+    after.addEventListener("change", () => { afterValue = after.value; refreshAfter(); });
+    afterTime.addEventListener("change", () => { afterTimeValue = afterTime.value; });
     const refreshAfter = () => {
       const list = others();
       after.replaceChildren(h("option", { value: "" }, list.length ? "Bitte wählen" : "Zuerst ein weiteres Medikament hinzufügen"),
         ...list.map((e) => h("option", { value: e.id }, e.label())));
       if (list.length === 1 && !afterValue) afterValue = list[0].id;
-      after.value = list.some((e) => e.id === afterValue) ? afterValue : "";
+      const ref = list.find((e) => e.id === afterValue);
+      after.value = ref ? afterValue : "";
+      // Nur wählbar, wenn das andere Medikament mehrmals täglich genommen wird
+      const times = ref?.times() || [];
+      if (!times.includes(afterTimeValue)) afterTimeValue = "";
+      afterTime.replaceChildren(h("option", { value: "" }, "Nach jeder"),
+        ...times.map((t) => h("option", { value: t }, `Nur nach ${t} Uhr`)));
+      afterTime.value = afterTimeValue;
+      afterTimeField.style.display = times.length > 1 ? "" : "none";
     };
     const wait = (value, max) => h("input", { type: "number", min: 0, max, required: true, value });
     const hours = wait(Math.floor((item?.after_minutes ?? 60) / 60), 48);
@@ -556,6 +570,7 @@ class MedikamentePanel extends HTMLElement {
           if (slots.length < 2) return;
           slots.splice(slots.indexOf(slot), 1);
           slot.element.remove();
+          onChange();
         } }, icon("close")));
       slots.push(slot);
       slotList.append(slot.element);
@@ -571,14 +586,15 @@ class MedikamentePanel extends HTMLElement {
         type === "weekdays" && h("div", { class: "days" }, days.map((d, i) => h("label", {}, d, WEEKDAYS[i]))),
         type === "interval" && field("Abstand in Tagen", interval),
         type === "cycle" && h("div", { class: "cols" }, field("Tage Einnahme", on), field("Tage Pause", off)),
-        type === "after" && field("Nach", after),
+        type === "after" && h("div", { class: "cols" }, field("Nach", after), afterTimeField),
         type === "after" && h("div", { class: "cols" }, field("Stunden danach", hours), field("Minuten", minutes)),
         type === "after" && h("div", { class: "sub" }, "Die Zeit läuft ab dem Moment, in dem das andere Medikament bestätigt oder ausgelassen wird."),
         ["as_needed", "after"].includes(type)
           ? field(`${type === "after" ? "Menge" : "Übliche Menge"}${unit ? ` (${unit})` : ""}`, amount)
           : h("div", { style: "display:grid;gap:8px" }, h("div", { class: "sub" }, "Uhrzeit und Menge"), slotList,
-              h("button", { type: "button", onclick: () => { addSlot("20:00", Number(slots[slots.length - 1].amount.value) || 1); refresh(); } }, icon("plus"), "Uhrzeit")),
-        !["as_needed", "after"].includes(type) && h("div", { class: "cols" }, field("Beginn", start), field("Ende (optional)", end)),
+              h("button", { type: "button", onclick: () => { addSlot("20:00", Number(slots[slots.length - 1].amount.value) || 1); refresh(); onChange(); } }, icon("plus"), "Uhrzeit")),
+        type === "after" && field("Nur alle X Tage (1 = an jedem Tag)", everyDays),
+        type !== "as_needed" && h("div", { class: "cols" }, field("Beginn", start), field("Ende (optional)", end)),
       ].filter(Boolean));
     };
     schedule.addEventListener("change", () => { refresh(); onChange(); });
@@ -598,6 +614,7 @@ class MedikamentePanel extends HTMLElement {
         const time = ["as_needed", "after"].includes(schedule.value) ? "" : ` (${slots.map((s) => s.time.value).join(", ")})`;
         return m ? medTitle(m.name, m.strength) + time : "Medikament";
       },
+      times: () => ["as_needed", "after"].includes(schedule.value) ? [] : slots.map((s) => s.time.value).filter(Boolean).sort(),
       refreshMedications: () => { refreshMedications(); refresh(); },
       refreshAfter,
       medicationId: () => med.value,
@@ -607,11 +624,13 @@ class MedikamentePanel extends HTMLElement {
         return {
           id, category: category.value,
           after_item: schedule.value === "after" ? after.value : null,
+          after_time: (schedule.value === "after" && afterTime.value) || null,
+          after_every_days: schedule.value === "after" ? Number(everyDays.value) : 1,
           after_minutes: schedule.value === "after" ? Number(hours.value) * 60 + Number(minutes.value) : 60,
           medication_id: med.value, schedule: schedule.value,
           weekdays: days.flatMap((d, i) => (d.checked ? [i] : [])),
           interval_days: Number(interval.value), days_on: Number(on.value), days_off: Number(off.value),
-          start: start.value, end: (!timeless && end.value) || null,
+          start: start.value, end: (schedule.value !== "as_needed" && end.value) || null,
           times: timeless ? [] : slots.map((s) => ({ time: s.time.value, amount: Number(s.amount.value) })),
           amount: Number(amount.value) || 1, note: note.value,
         };
@@ -806,7 +825,8 @@ function duration(minutes) {
 }
 
 function describeItem(item, unit, after) {
-  if (item.schedule === "after") return [after, amountText(item.amount, unit), item.category, item.note].filter(Boolean).join(" · ");
+  if (item.schedule === "after") return [item.after_every_days > 1 && `Alle ${item.after_every_days} Tage`,
+    after, amountText(item.amount, unit), item.category, item.end && `bis ${formatDate(item.end)}`, item.note].filter(Boolean).join(" · ");
   if (item.schedule === "as_needed") return ["Bei Bedarf", amountText(item.amount, unit), item.note].filter(Boolean).join(" · ");
   const when = {
     daily: () => "Täglich",

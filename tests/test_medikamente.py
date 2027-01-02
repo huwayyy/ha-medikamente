@@ -372,6 +372,40 @@ async def test_dependent_dose_after_skip_and_miss(hass, manager, go):
     assert [d["status"] for d in today] == ["missed", "missed"]
 
 
+async def test_dependent_dose_every_x_days(hass, manager, go):
+    """Cardisure zweimal täglich, Novalgin alle 3 Tage nur nach der Morgengabe."""
+    a = add_med(manager, name="Cardisure", stock=None)
+    b = add_med(manager, name="Novalgin", stock=2)
+    times = [{"time": "08:00", "amount": 1}, {"time": "18:00", "amount": 1}]
+    after = {"schedule": "after", "after_item": "a", "after_every_days": 3, "amount": 1}
+    pet = add_pet(manager)
+    items = [item(a, id="a", times=times), item(b, after_time="08:00", **after)]
+    add_plan(manager, pet, items)
+    # Fällig am 2., 5. und 8.; zwei Tabletten reichen bis einschließlich 7.
+    assert manager.days_left(manager.medications[b], None) == 6
+
+    given = []
+    for day in range(2, 9):
+        for hour in ("08", "18"):
+            await go(f"2026-03-0{day} {hour}:00:00")
+            for dose in doses(manager):
+                if dose["status"] == "pending":
+                    await manager.async_dose_action("anna", dose["id"], "taken")
+            await go(f"2026-03-0{day} {hour}:59:00")
+            assert not [d for d in doses(manager) if d["status"] == "pending"]
+            await go(f"2026-03-0{day} {int(hour) + 1:02}:00:00")
+            for dose in doses(manager):
+                if dose["status"] == "pending":
+                    assert dose["medication_name"] == "Novalgin"
+                    given.append((day, dose["time"]))
+                    await manager.async_dose_action("anna", dose["id"], "taken")
+    assert given == [(2, "09:00"), (5, "09:00"), (8, "09:00")]
+
+    items[1]["after_time"] = "12:00"
+    with pytest.raises(MedikamenteError, match="keine Einnahme um 12:00"):
+        add_plan(manager, pet, items)
+
+
 async def test_dependency_must_be_valid(hass, manager):
     med = add_med(manager)
     pet = add_pet(manager)
@@ -415,6 +449,7 @@ async def test_upgrade_from_first_version(hass, entry, manager, phone, go):
     for plan in data["plans"].values():
         for i in plan["items"]:
             del i["category"], i["after_item"], i["after_minutes"]
+            del i["after_time"], i["after_every_days"]
     for dose in data["doses"].values():
         for key in ("category", "after_dose", "after_base", "snoozed"):
             del dose[key]

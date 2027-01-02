@@ -105,6 +105,10 @@ class MedicationManager:
 
     def _upgrade(self, data: dict[str, Any]) -> None:
         """Felder ergänzen, die es in älteren Versionen noch nicht gab."""
+        for plan in self.plans.values():
+            for item in plan["items"]:
+                item.setdefault("after_every_days", 1)
+                item.setdefault("after_time", None)
         if "sent" in data:
             self.notifier.sent = data["sent"]
             return
@@ -403,10 +407,18 @@ class MedicationManager:
                         "Medikamente können nicht gegenseitig voneinander abhängen."
                     )
                 seen.add(current["id"])
+                after_time = current["after_time"]
                 current = by_id.get(current["after_item"])
                 if current is None:
                     raise MedikamenteError(
                         "Bitte auswählen, nach welchem Medikament eingenommen wird."
+                    )
+                if after_time and after_time not in {
+                    t["time"] for t in current["times"]
+                }:
+                    raise MedikamenteError(
+                        f"Das vorangehende Medikament hat keine Einnahme um "
+                        f"{after_time} Uhr."
                     )
 
     def _reconcile(self, plan: dict[str, Any]) -> bool:
@@ -422,11 +434,7 @@ class MedicationManager:
             if item and plan["active"]:
                 if dose["after_dose"]:
                     ref = self.doses.get(dose["after_dose"])
-                    if (
-                        item["schedule"] == "after"
-                        and ref
-                        and ref["item_id"] == item["after_item"]
-                    ):
+                    if ref and self._follows(item, ref):
                         amount = item["amount"]
                         base = datetime.fromisoformat(dose["after_base"])
                         self._set_due(dose, self._after_slot(item, ref, base))
@@ -549,16 +557,23 @@ class MedicationManager:
         tomorrow = dt_util.now().date() + timedelta(days=1)
         for count, day in enumerate(days(tomorrow, FORECAST_DAYS - 1), start=1):
             for plan, item in items:
-                root = self._root(plan, item)
-                if not active_on(root, day):
-                    continue
-                if item is root:
+                if item["schedule"] == "after":
+                    need += item["amount"] * self._count_on(plan, item, day)
+                elif active_on(item, day):
                     need += sum(t["amount"] for t in item["times"])
-                else:
-                    need += item["amount"] * len(root["times"])
             if need > med["stock"] + 1e-6:
                 return count
         return FORECAST_DAYS
+
+    def _count_on(self, plan: dict[str, Any], item: dict[str, Any], day: date) -> int:
+        """Anzahl der Einnahmen an einem Tag."""
+        if not active_on(item, day):
+            return 0
+        if item["schedule"] != "after":
+            return len(item["times"])
+        ref = next(i for i in plan["items"] if i["id"] == item["after_item"])
+        count = self._count_on(plan, ref, day)
+        return min(count, 1) if item["after_time"] else count
 
     @staticmethod
     def _root(plan: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
@@ -665,13 +680,23 @@ class MedicationManager:
         key = dt_util.as_local(due).strftime("%Y%m%d%H%M")
         return Slot(dose_id, key, due, item["amount"])
 
+    @staticmethod
+    def _follows(item: dict[str, Any], ref: dict[str, Any]) -> bool:
+        """Prüfen, ob auf die Einnahme ref eine Einnahme von item folgt."""
+        return (
+            item["schedule"] == "after"
+            and item["after_item"] == ref["item_id"]
+            and item["after_time"] in (None, ref["time"])
+            and active_on(item, date.fromisoformat(ref["date"]))
+        )
+
     def _dependents(
         self, plan: dict[str, Any], ref: dict[str, Any], base: datetime, status: str
     ) -> list[dict[str, Any]]:
         """Noch nicht angelegte Einnahmen, die auf ref folgen."""
         result = []
         for item in plan["items"]:
-            if item["schedule"] != "after" or item["after_item"] != ref["item_id"]:
+            if not self._follows(item, ref):
                 continue
             slot = self._after_slot(item, ref, base)
             if slot.dose_id in self.doses:

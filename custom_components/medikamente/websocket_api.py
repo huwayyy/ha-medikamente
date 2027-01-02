@@ -86,7 +86,7 @@ def _check_item(item: dict[str, Any]) -> dict[str, Any]:
     if len(times) != len(set(times)):
         raise vol.Invalid("Uhrzeit doppelt vergeben")
     if item["schedule"] != "after":
-        item["after_item"] = None
+        item["after_item"] = item["after_time"] = None
     if item["schedule"] in ("as_needed", "after"):
         item["times"] = []
     elif not times:
@@ -134,6 +134,11 @@ ITEM = vol.All(
             vol.Optional("after_item", default=None): vol.Any(None, ID),
             vol.Optional("after_minutes", default=60): vol.All(
                 int, vol.Range(min=1, max=2880)
+            ),
+            # Nur nach der Einnahme zu dieser Uhrzeit; None = nach jeder
+            vol.Optional("after_time", default=None): vol.Any(None, _time),
+            vol.Optional("after_every_days", default=1): vol.All(
+                int, vol.Range(min=1, max=365)
             ),
             # Menge bei Bedarfs- und abhängiger Medikation
             vol.Optional("amount", default=1): AMOUNT,
