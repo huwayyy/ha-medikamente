@@ -168,14 +168,9 @@ class Notifier:
         shown = [e for e in entries if not e.plan["discreet"]]
         if not shown:
             return "Erinnerung", f"Offen seit {when} Uhr – bitte bestätigen."
-        patients = list(dict.fromkeys(e.patient for e in shown))
-        what = category or "Medikamente"
-        if len(patients) == 1:
-            title = f"💊 {patients[0]}: {what} um {when} Uhr"
-            lines = [describe(e.dose) for e in shown]
-        else:
-            title = f"💊 {what} um {when} Uhr"
-            lines = [f"{e.patient}: {describe(e.dose)}" for e in shown]
+        # Eine Gruppe gehört immer zu genau einer Person oder einem Tier.
+        title = f"💊 {shown[0].patient}: {category or 'Medikamente'} um {when} Uhr"
+        lines = [describe(e.dose) for e in shown]
         if hidden := len(entries) - len(shown):
             lines.append(f"+ {hidden} weitere")
         return title, "\n".join(lines)

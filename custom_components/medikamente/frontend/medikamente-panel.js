@@ -478,7 +478,7 @@ class MedikamentePanel extends HTMLElement {
           ? notify.map((t) => check(t.box, t.name, t.mine ? "Dein Gerät" : null))
           : h("div", { class: "sub" }, "Keine Geräte gefunden. Installiere die Home-Assistant-App, um Erinnerungen direkt auf dem Handy zu bestätigen."),
         h("div", { class: "sub" }, "Ohne Auswahl erscheinen Erinnerungen nicht privater Pläne als Benachrichtigung in Home Assistant."),
-        h("div", { class: "sub" }, "Medikamente mit gleicher Uhrzeit und Kategorie kommen zusammen in einer Nachricht, auch aus verschiedenen Plänen."),
+        h("div", { class: "sub" }, "Medikamente mit gleicher Uhrzeit und Kategorie kommen zusammen in einer Nachricht, auch aus verschiedenen Plänen. Jede Person und jedes Tier bekommt eine eigene."),
         h("div", { class: "cols" },
           field("Wiederholen alle (Min., 0 = nie)", repeat),
           field("„Später“ verschiebt um (Min.)", snooze),

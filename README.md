@@ -50,7 +50,7 @@ Je Plan einstellbar:
 
 Jedes Medikament im Plan kann eine Kategorie haben, z. B. „Zum Essen“. Einnahmen mit gleicher
 Uhrzeit und gleicher Kategorie kommen in einer gemeinsamen Nachricht, auch aus verschiedenen
-Plänen und für verschiedene Personen. „Genommen“ bestätigt dann alles, was in der Nachricht
+Plänen. Jede Person und jedes Tier bekommt dabei eine eigene Nachricht. „Genommen“ bestätigt dann alles, was in der Nachricht
 steht; einzeln geht es in der Oberfläche. Ohne Kategorie wird je Plan zusammengefasst.
 
 ### Abstand zu einem anderen Medikament

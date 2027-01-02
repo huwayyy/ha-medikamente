@@ -792,8 +792,8 @@ class MedicationManager:
     def _remind(self, now: datetime) -> bool:
         """Fällige Erinnerungen senden.
 
-        Einnahmen zur selben Uhrzeit mit derselben Kategorie werden über alle
-        Pläne hinweg zusammengefasst, solche ohne Kategorie nur je Plan.
+        Einnahmen einer Person zur selben Uhrzeit mit derselben Kategorie werden
+        über ihre Pläne hinweg zusammengefasst, solche ohne Kategorie nur je Plan.
         """
         groups: dict[str, list[Entry]] = {}
         for dose in self.doses.values():
@@ -801,7 +801,11 @@ class MedicationManager:
                 continue
             plan = self.plans[dose["plan_id"]]
             category = dose["category"].casefold()
-            key = f"category:{category}" if category else f"plan:{plan['id']}"
+            key = (
+                f"category:{plan['patient_id']}:{category}"
+                if category
+                else f"plan:{plan['id']}"
+            )
             due = dose["next_reminder"]
             groups.setdefault(f"{dose['slot']}:{key}", []).append(
                 Entry(

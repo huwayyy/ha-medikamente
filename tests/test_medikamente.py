@@ -248,34 +248,43 @@ async def test_stock_forecast_and_warning(hass, manager, phone, go):
 
 async def test_category_groups_across_plans(hass, manager, phone, go):
     tablet = async_mock_service(hass, "notify", "mobile_app_tablet")
-    a, b, c = (add_med(manager, name=n) for n in ("Ibuprofen", "Metformin", "Zink"))
+    names = ("Ibuprofen", "Metformin", "Zink", "Apoquel")
+    a, b, c, d = (add_med(manager, name=n) for n in names)
     anna = add_pet(manager, name="Anna", type="person")
     add_plan(
         manager,
-        add_pet(manager),
+        anna,
         [item(a, category="Zum Essen"), item(c, category="Nüchtern")],
         notify=["mobile_app_handy", "mobile_app_tablet"],
     )
     add_plan(manager, anna, [item(b, category="zum essen")], name="P", private=True)
+    add_plan(manager, add_pet(manager), [item(d, category="Zum Essen")], name="Hund")
     await go("2026-03-02 08:00:00")
 
     sent = {r["title"]: r for r in reminders(phone)}
-    assert set(sent) == {
-        "💊 Zum Essen um 08:00 Uhr",
-        "💊 Bello: Nüchtern um 08:00 Uhr",
+    # Gleiche Kategorie, aber je Person/Tier eine eigene Nachricht
+    assert {t: r["message"] for t, r in sent.items()} == {
+        "💊 Anna: Zum Essen um 08:00 Uhr": (
+            "2 Tabletten Ibuprofen\n2 Tabletten Metformin"
+        ),
+        "💊 Anna: Nüchtern um 08:00 Uhr": "2 Tabletten Zink",
+        "💊 Bello: Zum Essen um 08:00 Uhr": "2 Tabletten Apoquel",
     }
-    together = sent["💊 Zum Essen um 08:00 Uhr"]
-    assert together["message"] == (
-        "Bello: 2 Tabletten Ibuprofen\nAnna: 2 Tabletten Metformin"
-    )
+    assert len({r["data"]["tag"] for r in sent.values()}) == 3
     # Das Tablet ist für den privaten Plan nicht ausgewählt
     assert "Metformin" not in str([r["message"] for r in reminders(tablet)])
 
+    together = sent["💊 Anna: Zum Essen um 08:00 Uhr"]
     action = together["data"]["actions"][0]["action"]
     hass.bus.async_fire("mobile_app_notification_action", {"action": action})
     await hass.async_block_till_done(wait_background_tasks=True)
     status = {d["medication_name"]: d["status"] for d in doses(manager)}
-    assert status == {"Ibuprofen": "taken", "Metformin": "taken", "Zink": "pending"}
+    assert status == {
+        "Ibuprofen": "taken",
+        "Metformin": "taken",
+        "Zink": "pending",
+        "Apoquel": "pending",
+    }
     assert cleared(phone) == cleared(tablet) == [together["data"]["tag"]]
 
 
