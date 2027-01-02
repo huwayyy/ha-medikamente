@@ -11,9 +11,12 @@ Lagerhaltung, mit eigener Oberfläche in der Seitenleiste.
 
 - **Medikamente und Bestand:** Wirkstärke, Einheit, Packungsgröße, Haltbarkeit. Jede
   bestätigte Einnahme wird abgebucht. Warnung nach Menge oder Reichweite in Tagen.
+  Ein Medikament kann einer Person oder einem Tier gehören und wird dann nur in deren
+  Plänen angeboten.
 - **Pläne** für Personen aus Home Assistant, manuell angelegte Personen und Tiere, mit
   beliebig vielen Medikamenten: täglich, an Wochentagen, alle X Tage, im Zyklus mit
-  Pause oder bei Bedarf. Jede Uhrzeit hat ihre eigene Dosis.
+  Pause, bei Bedarf oder mit Abstand nach einem anderen Medikament. Jede Uhrzeit hat ihre
+  eigene Dosis.
 - **Erinnerungen** mit „Genommen“, „Später“ und „Auslassen“ direkt in der Nachricht. Sie
   wiederholen sich, bis jemand reagiert. Wegwischen gilt nicht als Bestätigung.
 - **Verlauf** mit Uhrzeit und Name der bestätigenden Person. Alles lässt sich rückgängig machen.
@@ -42,6 +45,22 @@ Je Plan einstellbar:
 | „Später“ | 30 Min. | Pause nach „Später“ |
 | „Nicht bestätigt“ | 12 Std. | Danach enden die Erinnerungen und die Einnahme wird als *nicht bestätigt* geführt. Sie lässt sich weiterhin nachtragen. 0 = erinnert unbegrenzt |
 | Diskret | aus (bei privaten Plänen an) | Nennt weder Name noch Medikament in der Nachricht |
+
+### Kategorien
+
+Jedes Medikament im Plan kann eine Kategorie haben, z. B. „Zum Essen“. Einnahmen mit gleicher
+Uhrzeit und gleicher Kategorie kommen in einer gemeinsamen Nachricht, auch aus verschiedenen
+Plänen. Jede Person und jedes Tier bekommt dabei eine eigene Nachricht. „Genommen“ bestätigt dann alles, was in der Nachricht
+steht; einzeln geht es in der Oberfläche. Ohne Kategorie wird je Plan zusammengefasst.
+
+### Abstand zu einem anderen Medikament
+
+Mit „Nach einem anderen“ wird z. B. eine Stunde nach einem anderen Medikament **desselben
+Plans** erinnert. Die Zeit läuft ab der tatsächlichen Bestätigung, auch bei „Auslassen“. Wird
+das erste Medikament gar nicht bestätigt, gelten nach Ablauf der Frist beide als *nicht
+bestätigt*.
+
+### Empfänger
 
 Ohne ausgewähltes Gerät erscheint die Erinnerung als Benachrichtigung in Home Assistant.
 Bei privaten Plänen entfällt das, da diese Benachrichtigungen alle Nutzer sehen. Andere

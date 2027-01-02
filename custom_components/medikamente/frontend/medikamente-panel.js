@@ -115,7 +115,17 @@ legend { font-weight: 500; padding: 0 6px; }
 .days { display: flex; gap: 6px; flex-wrap: wrap; }
 .days label { display: flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
 .slot { display: flex; gap: 8px; align-items: center; }
+/* Die Systemleiste des Smartphones liegt sonst über den Knöpfen. Nicht jede App-Version
+   meldet ihre Höhe, deshalb auf schmalen Bildschirmen immer einen Mindestabstand lassen. */
+@media (max-width: 600px) {
+  main { padding-bottom: calc(64px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); }
+  dialog { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 16px 16px 0 0; }
+  dialog, dialog form { max-height: calc(100dvh - max(32px, var(--safe-area-inset-top, env(safe-area-inset-top, 0px)))); }
+  .actions { padding-bottom: calc(16px + max(48px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))); }
+}
 `;
+
+const CATEGORIES = ["Nüchtern", "Vor dem Essen", "Zum Essen", "Nach dem Essen", "Vor dem Schlafen"];
 
 class MedikamentePanel extends HTMLElement {
   constructor() {
@@ -300,20 +310,31 @@ class MedikamentePanel extends HTMLElement {
     const confirmed = d.confirmed_at && new Date(d.confirmed_at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
     const snoozed = d.status === "pending" && d.next_reminder && new Date(d.next_reminder) > new Date()
       && `nächste Erinnerung ${new Date(d.next_reminder).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}`;
-    const note = plan.items.find((i) => i.id === d.item_id)?.note;
+    const item = plan.items.find((i) => i.id === d.item_id);
+    const note = item?.note;
+    // Wartet auf die Bestätigung einer anderen Einnahme, Uhrzeit daher nur geschätzt
+    const waiting = d.status === "upcoming" && d.after_dose && !d.after_base;
     return h("div", { class: `card row ${d.status === "pending" ? "open" : d.status === "missed" ? "alert" : ""}` },
-      h("div", { class: "time" }, d.time),
+      h("div", { class: "time" }, waiting ? `ca. ${d.time}` : d.time),
       h("div", { class: "grow" },
         h("div", { class: "title" }, `${amountText(d.amount, d.unit)} · ${medTitle(d.medication_name, d.strength)}`),
         h("div", { class: "sub" }, [plan.patient_name, plan.name, d.date !== this._data.today && !history && formatDate(d.date), snoozed]
           .filter(Boolean).join(" · ")),
+        waiting && item && h("div", { class: "sub" }, this._afterText(plan, item)),
         note && h("div", { class: "sub" }, note),
         h("div", { class: "row", style: "gap:6px;margin-top:4px" },
           (history || ["taken", "skipped"].includes(d.status)) && h("span", { class: `chip ${d.status}` },
             [STATUS[d.status], confirmed && `${confirmed} Uhr`, d.confirmed_by].filter(Boolean).join(" · ")),
+          d.category && h("span", { class: "chip" }, d.category),
           d.as_needed && h("span", { class: "chip" }, "Bedarf"),
           this._private(plan))),
       h("div", { class: "row", style: "gap:8px" }, buttons));
+  }
+
+  _afterText(plan, item) {
+    const ref = plan.items.find((i) => i.id === item.after_item);
+    const med = ref && this._med(ref.medication_id);
+    return `${duration(item.after_minutes)} nach ${med ? medTitle(med.name, med.strength) : "einem anderen Medikament"}`;
   }
 
   _asNeeded(plan, item) {
@@ -358,29 +379,34 @@ class MedikamentePanel extends HTMLElement {
           const med = this._med(i.medication_id);
           return h("div", { style: "margin-top:10px" },
             h("div", {}, medTitle(med.name, med.strength)),
-            h("div", { class: "sub" }, describeItem(i, med.unit)));
+            h("div", { class: "sub" }, describeItem(i, med.unit, i.after_item && this._afterText(p, i))));
         }))),
     ];
+  }
+
+  /** Auswählbare Personen und Tiere als [ID, Name, Gruppe]. */
+  _patientOptions(obj) {
+    const data = this._data;
+    const options = [
+      ...data.persons.map((p) => [p.id, p.name, "Personen aus Home Assistant"]),
+      ...data.patients.map((p) => [p.id, p.name + (p.private ? " (privat)" : ""), p.type === "animal" ? "Tiere" : "Weitere Personen"]),
+    ];
+    if (obj?.patient_id && !options.some(([id]) => id === obj.patient_id)) {
+      options.push([obj.patient_id, obj.patient_name, "Nicht mehr vorhanden"]);
+    }
+    return options;
   }
 
   _editPlan(plan) {
     const data = this._data;
     const ownPerson = data.persons.find((p) => p.me);
-    const patients = [
-      ...data.persons.map((p) => [p.id, p.name, "Personen aus Home Assistant"]),
-      ...data.patients.map((p) => [p.id, p.name + (p.private ? " (privat)" : ""), p.type === "animal" ? "Tiere" : "Weitere Personen"]),
-    ];
-    if (plan && !patients.some(([id]) => id === plan.patient_id)) {
-      patients.push([plan.patient_id, plan.patient_name, "Nicht mehr vorhanden"]);
-    }
+    const patients = this._patientOptions(plan);
     if (!patients.length) {
       this._editPatient();
       return;
     }
     const name = h("input", { required: true, maxlength: 100, value: plan?.name || "", placeholder: "z. B. Blutdruck" });
-    const patient = h("select", { required: true },
-      [...new Set(patients.map((p) => p[2]))].map((group) =>
-        h("optgroup", { label: group }, patients.filter((p) => p[2] === group).map(([id, label]) => h("option", { value: id }, label)))));
+    const patient = patientSelect(patients);
     patient.value = plan?.patient_id || ownPerson?.id || patients[0][0];
 
     const isPrivate = checkbox(plan?.private, { disabled: plan && !plan.mine });
@@ -402,11 +428,16 @@ class MedikamentePanel extends HTMLElement {
     const list = h("div", { style: "display:grid;gap:12px" });
     const editors = [];
     const addItem = (item) => {
-      const editor = this._itemEditor(item, () => {
-        editors.splice(editors.indexOf(editor), 1);
-        editor.element.remove();
-        update();
-      }, () => update());
+      const editor = this._itemEditor(item, {
+        patientId: () => patient.value,
+        others: () => editors.filter((e) => e !== editor),
+        onRemove: () => {
+          editors.splice(editors.indexOf(editor), 1);
+          editor.element.remove();
+          update();
+        },
+        onChange: () => update(),
+      });
       editors.push(editor);
       list.append(editor.element);
     };
@@ -423,17 +454,20 @@ class MedikamentePanel extends HTMLElement {
       hint.hidden = !notes.length;
       hint.style.display = notes.length ? "" : "none";
       hint.replaceChildren(...notes.map((n) => h("div", {}, n)));
-      editors.forEach((e) => e.setRemovable(editors.length > 1));
+      editors.forEach((e) => { e.setRemovable(editors.length > 1); e.refreshAfter(); });
     };
     isPrivate.addEventListener("change", () => {
       if (isPrivate.checked && !plan) discreet.checked = true;
       update();
     });
     notify.forEach((t) => t.box.addEventListener("change", update));
+    patient.addEventListener("change", () => { editors.forEach((e) => e.refreshMedications()); update(); });
     (plan?.items || [null]).forEach(addItem);
     update();
 
+    const categories = new Set([...CATEGORIES, ...data.plans.flatMap((p) => p.items.map((i) => i.category)).filter(Boolean)]);
     this._dialog(plan ? "Plan bearbeiten" : "Neuer Plan", [
+      h("datalist", { id: "categories" }, [...categories].map((c) => h("option", { value: c }))),
       h("div", { class: "cols" }, field("Name des Plans", name), field("Für", patient)),
       check(isPrivate, "Privat", plan && !plan.mine ? "Nur der Ersteller kann das ändern." : "Nur du siehst diesen Plan und seine Einnahmen."),
       plan && check(active, "Aktiv", "Pausierte Pläne erinnern nicht."),
@@ -444,6 +478,7 @@ class MedikamentePanel extends HTMLElement {
           ? notify.map((t) => check(t.box, t.name, t.mine ? "Dein Gerät" : null))
           : h("div", { class: "sub" }, "Keine Geräte gefunden. Installiere die Home-Assistant-App, um Erinnerungen direkt auf dem Handy zu bestätigen."),
         h("div", { class: "sub" }, "Ohne Auswahl erscheinen Erinnerungen nicht privater Pläne als Benachrichtigung in Home Assistant."),
+        h("div", { class: "sub" }, "Medikamente mit gleicher Uhrzeit und Kategorie kommen zusammen in einer Nachricht, auch aus verschiedenen Plänen. Jede Person und jedes Tier bekommt eine eigene."),
         h("div", { class: "cols" },
           field("Wiederholen alle (Min., 0 = nie)", repeat),
           field("„Später“ verschiebt um (Min.)", snooze),
@@ -466,12 +501,37 @@ class MedikamentePanel extends HTMLElement {
   }
 
   /** Editor für ein Medikament innerhalb eines Plans. */
-  _itemEditor(item, onRemove, onChange) {
-    const med = h("select", { required: true }, this._data.medications.map((m) =>
-      h("option", { value: m.id }, medTitle(m.name, m.strength) + (m.private ? " (privat)" : ""))));
-    if (item) med.value = item.medication_id;
+  _itemEditor(item, { patientId, others, onRemove, onChange }) {
+    // Vorläufige ID, auf die sich andere Medikamente vor dem Speichern beziehen können
+    const id = item?.id || `neu-${Math.random().toString(36).slice(2)}`;
+    const med = h("select", { required: true });
+    const refreshMedications = () => {
+      const current = med.value || item?.medication_id;
+      // Jemand anderem zugeordnete Medikamente nicht anbieten, eigene zuerst
+      const list = this._data.medications.filter((m) => !m.patient_id || m.patient_id === patientId())
+        .sort((a, b) => Boolean(b.patient_id) - Boolean(a.patient_id));
+      med.replaceChildren(...list.map((m) =>
+        h("option", { value: m.id }, medTitle(m.name, m.strength) + (m.private ? " (privat)" : ""))));
+      if (!list.length) med.append(h("option", { value: "" }, "Kein passendes Medikament"));
+      if (list.some((m) => m.id === current)) med.value = current;
+    };
+    refreshMedications();
+    const category = h("input", { maxlength: 100, value: item?.category || "", list: "categories", placeholder: "z. B. Zum Essen" });
+    const after = h("select", { required: true });
+    let afterValue = item?.after_item;
+    after.addEventListener("change", () => { afterValue = after.value; });
+    const refreshAfter = () => {
+      const list = others();
+      after.replaceChildren(h("option", { value: "" }, list.length ? "Bitte wählen" : "Zuerst ein weiteres Medikament hinzufügen"),
+        ...list.map((e) => h("option", { value: e.id }, e.label())));
+      if (list.length === 1 && !afterValue) afterValue = list[0].id;
+      after.value = list.some((e) => e.id === afterValue) ? afterValue : "";
+    };
+    const wait = (value, max) => h("input", { type: "number", min: 0, max, required: true, value });
+    const hours = wait(Math.floor((item?.after_minutes ?? 60) / 60), 48);
+    const minutes = wait((item?.after_minutes ?? 60) % 60, 59);
     const schedule = h("select", {}, [["daily", "Täglich"], ["weekdays", "An Wochentagen"], ["interval", "Alle X Tage"],
-      ["cycle", "Zyklus mit Pause"], ["as_needed", "Bei Bedarf"]].map(([v, l]) => h("option", { value: v }, l)));
+      ["cycle", "Zyklus mit Pause"], ["after", "Nach einem anderen"], ["as_needed", "Bei Bedarf"]].map(([v, l]) => h("option", { value: v }, l)));
     schedule.value = item?.schedule || "daily";
     const days = WEEKDAYS.map((_, i) => checkbox(item?.weekdays.includes(i)));
     const input = (value, min = 1) => h("input", { type: "number", min, max: 365, required: true, value });
@@ -511,14 +571,18 @@ class MedikamentePanel extends HTMLElement {
         type === "weekdays" && h("div", { class: "days" }, days.map((d, i) => h("label", {}, d, WEEKDAYS[i]))),
         type === "interval" && field("Abstand in Tagen", interval),
         type === "cycle" && h("div", { class: "cols" }, field("Tage Einnahme", on), field("Tage Pause", off)),
-        type === "as_needed"
-          ? field(`Übliche Menge${unit ? ` (${unit})` : ""}`, amount)
+        type === "after" && field("Nach", after),
+        type === "after" && h("div", { class: "cols" }, field("Stunden danach", hours), field("Minuten", minutes)),
+        type === "after" && h("div", { class: "sub" }, "Die Zeit läuft ab dem Moment, in dem das andere Medikament bestätigt oder ausgelassen wird."),
+        ["as_needed", "after"].includes(type)
+          ? field(`${type === "after" ? "Menge" : "Übliche Menge"}${unit ? ` (${unit})` : ""}`, amount)
           : h("div", { style: "display:grid;gap:8px" }, h("div", { class: "sub" }, "Uhrzeit und Menge"), slotList,
               h("button", { type: "button", onclick: () => { addSlot("20:00", Number(slots[slots.length - 1].amount.value) || 1); refresh(); } }, icon("plus"), "Uhrzeit")),
-        type !== "as_needed" && h("div", { class: "cols" }, field("Beginn", start), field("Ende (optional)", end)),
+        !["as_needed", "after"].includes(type) && h("div", { class: "cols" }, field("Beginn", start), field("Ende (optional)", end)),
       ].filter(Boolean));
     };
-    schedule.addEventListener("change", refresh);
+    schedule.addEventListener("change", () => { refresh(); onChange(); });
+    slotList.addEventListener("change", onChange);
     med.addEventListener("change", () => { refresh(); onChange(); });
     refresh();
 
@@ -526,18 +590,29 @@ class MedikamentePanel extends HTMLElement {
     return {
       element: h("fieldset", {}, h("legend", {}, "Medikament"),
         h("div", { class: "cols" }, field("Medikament", med), field("Einnahme", schedule)),
-        details, field("Hinweis (optional)", note), remove),
+        details,
+        h("div", { class: "cols" }, field("Kategorie (optional)", category), field("Hinweis (optional)", note)), remove),
+      id,
+      label: () => {
+        const m = this._med(med.value);
+        const time = ["as_needed", "after"].includes(schedule.value) ? "" : ` (${slots.map((s) => s.time.value).join(", ")})`;
+        return m ? medTitle(m.name, m.strength) + time : "Medikament";
+      },
+      refreshMedications: () => { refreshMedications(); refresh(); },
+      refreshAfter,
       medicationId: () => med.value,
       setRemovable: (v) => { remove.style.display = v ? "" : "none"; },
       value: () => {
-        const asNeeded = schedule.value === "as_needed";
+        const timeless = ["as_needed", "after"].includes(schedule.value);
         return {
-          ...(item && { id: item.id }),
+          id, category: category.value,
+          after_item: schedule.value === "after" ? after.value : null,
+          after_minutes: schedule.value === "after" ? Number(hours.value) * 60 + Number(minutes.value) : 60,
           medication_id: med.value, schedule: schedule.value,
           weekdays: days.flatMap((d, i) => (d.checked ? [i] : [])),
           interval_days: Number(interval.value), days_on: Number(on.value), days_off: Number(off.value),
-          start: start.value, end: (!asNeeded && end.value) || null,
-          times: asNeeded ? [] : slots.map((s) => ({ time: s.time.value, amount: Number(s.amount.value) })),
+          start: start.value, end: (!timeless && end.value) || null,
+          times: timeless ? [] : slots.map((s) => ({ time: s.time.value, amount: Number(s.amount.value) })),
           amount: Number(amount.value) || 1, note: note.value,
         };
       },
@@ -561,6 +636,7 @@ class MedikamentePanel extends HTMLElement {
     return h("div", { class: `card row ${m.low ? "alert" : ""}` },
       h("div", { class: "grow" },
         h("div", { class: "title" }, medTitle(m.name, m.strength)),
+        m.patient_name && h("div", { class: "sub" }, `Nur für ${m.patient_name}`),
         m.note && h("div", { class: "sub" }, m.note),
         h("div", { class: "row", style: "gap:6px;margin-top:4px" },
           m.low && h("span", { class: "chip bad" }, "Nachbestellen"),
@@ -597,10 +673,12 @@ class MedikamentePanel extends HTMLElement {
     const warn = number(m ? m.warn_days : 7, { step: 1, max: 364 });
     const expires = h("input", { type: "date", value: m?.expires || "" });
     const note = h("textarea", { maxlength: 1000, rows: 2, value: m?.note || "" });
+    const patient = patientSelect(this._patientOptions(m), "Alle");
+    patient.value = m?.patient_id || "";
     const isPrivate = checkbox(m?.private, { disabled: m && !m.mine });
     this._dialog(m ? "Medikament bearbeiten" : "Neues Medikament", [
       h("datalist", { id: "units" }, ["Tabletten", "Kapseln", "Tropfen", "ml", "Hübe", "Ampullen", "Pflaster", "IE", "g"].map((u) => h("option", { value: u }))),
-      field("Name", name),
+      h("div", { class: "cols" }, field("Name", name), field("Gehört zu", patient)),
       h("div", { class: "cols" }, field("Wirkstärke", strength), field("Einheit", unit)),
       h("div", { class: "cols" }, !m && field("Bestand (leer = nicht erfassen)", stock), field("Packungsgröße", pack), field("Haltbar bis", expires)),
       h("div", { class: "cols" }, field("Warnen bei Bestand bis", min), field("Warnen bei Reichweite bis (Tage)", warn)),
@@ -609,7 +687,7 @@ class MedikamentePanel extends HTMLElement {
     ], () => this._call("medication/save", {
       data: {
         ...(m ? { id: m.id } : { stock: optional(stock) }),
-        name: name.value, strength: strength.value, unit: unit.value, note: note.value,
+        name: name.value, patient_id: patient.value || null, strength: strength.value, unit: unit.value, note: note.value,
         package_size: optional(pack), min_stock: optional(min), warn_days: optional(warn),
         expires: expires.value || null, private: isPrivate.checked,
       },
@@ -715,9 +793,20 @@ class MedikamentePanel extends HTMLElement {
 const field = (label, control) => h("label", { class: "field" }, label, control);
 const checkbox = (checked, props = {}) => h("input", { type: "checkbox", checked: Boolean(checked), ...props });
 const check = (box, label, hint) => h("label", { class: "check" }, box, h("span", {}, label, hint && h("small", {}, hint)));
+const patientSelect = (options, none) => h("select", { required: !none },
+  none && h("option", { value: "" }, none),
+  [...new Set(options.map((p) => p[2]))].map((group) =>
+    h("optgroup", { label: group }, options.filter((p) => p[2] === group).map(([id, label]) => h("option", { value: id }, label)))));
 const optional = (input) => (input.value === "" ? null : Number(input.value));
 
-function describeItem(item, unit) {
+function duration(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return [hours && `${hours} Std.`, rest && `${rest} Min.`].filter(Boolean).join(" ");
+}
+
+function describeItem(item, unit, after) {
+  if (item.schedule === "after") return [after, amountText(item.amount, unit), item.category, item.note].filter(Boolean).join(" · ");
   if (item.schedule === "as_needed") return ["Bei Bedarf", amountText(item.amount, unit), item.note].filter(Boolean).join(" · ");
   const when = {
     daily: () => "Täglich",
@@ -726,7 +815,7 @@ function describeItem(item, unit) {
     cycle: () => `${item.days_on} Tage Einnahme, ${item.days_off} Tage Pause`,
   }[item.schedule]();
   const times = item.times.map((t) => `${t.time} Uhr: ${amountText(t.amount, unit)}`).join(", ");
-  return [when, times, item.end && `bis ${formatDate(item.end)}`, item.note].filter(Boolean).join(" · ");
+  return [when, times, item.category, item.end && `bis ${formatDate(item.end)}`, item.note].filter(Boolean).join(" · ");
 }
 
 if (!customElements.get("medikamente-panel")) customElements.define("medikamente-panel", MedikamentePanel);
