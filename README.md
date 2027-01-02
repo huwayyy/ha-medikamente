@@ -68,6 +68,18 @@ Bei privaten Plänen entfällt das, da diese Benachrichtigungen alle Nutzer sehe
 Dienste als die Home-Assistant-App (z. B. Telegram) erhalten nur Text; bestätigt wird dann in
 der Oberfläche.
 
+## Bedarfsmedikamente vom Startbildschirm erfassen (Android)
+
+Das Medikament muss in einem Plan auf „Bei Bedarf“ stehen.
+
+- **Mit Eingabe der Menge** (z. B. Insulin): In der Oberfläche unter *Heute → Einnahme erfassen →
+  Auf den Startbildschirm legen* den Pfad kopieren. In der Home-Assistant-App unter
+  *Einstellungen → Companion App → Verknüpfungen verwalten* eine angeheftete Verknüpfung mit diesem
+  Pfad anlegen. Ein Tipp öffnet direkt die Eingabe.
+- **Mit fester Menge:** Das Aktions-Widget der App mit `medikamente.take` belegen, z. B.
+  `medication: Ibuprofen` und `amount: 1`. Jeder Tipp wird sofort und ohne Rückfrage gebucht.
+  Versehentliches lässt sich in der Oberfläche rückgängig machen.
+
 ## Was „privat“ bedeutet
 
 Für andere Nutzer existieren private Einträge nicht: weder in der Oberfläche noch als
@@ -90,7 +102,8 @@ Für nicht private Einträge gibt es:
 
 - **Entitäten:** je Medikament Bestand, Reichweite und „Bestand niedrig“; je Plan „Einnahme
   offen“, „Nächste Einnahme“ und ein Taster zum Bestätigen (z. B. für NFC-Tags).
-- **Aktionen:** `medikamente.confirm` und `medikamente.adjust_stock`.
+- **Aktionen:** `medikamente.confirm`, `medikamente.take` (Bedarfsmedikament erfassen) und
+  `medikamente.adjust_stock`.
 - **Ereignis** `medikamente_dose` mit `status` (`pending`, `taken`, `skipped`, `missed`),
   `plan`, `person`, `medication`, `amount`, `unit` und `due`.
 

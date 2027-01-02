@@ -41,7 +41,7 @@ const isoDate = (s) => {
 };
 const formatDate = (s) =>
   isoDate(s).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
-const SINGULAR = { Tabletten: "Tablette", Kapseln: "Kapsel", "Hübe": "Hub", Ampullen: "Ampulle" };
+const SINGULAR = { Tabletten: "Tablette", Kapseln: "Kapsel", "Hübe": "Hub", Einheiten: "Einheit", Ampullen: "Ampulle" };
 const amountText = (amount, unit) => [num(amount), (amount === 1 && SINGULAR[unit]) || unit].filter(Boolean).join(" ");
 const medTitle = (name, strength) => [name, strength].filter(Boolean).join(" ");
 
@@ -136,6 +136,7 @@ class MedikamentePanel extends HTMLElement {
     this._error = null;
     this._history = null;
     this._historyDays = 14;
+    this._openLink = this._openLink.bind(this);
   }
 
   set hass(hass) {
@@ -153,11 +154,16 @@ class MedikamentePanel extends HTMLElement {
   }
 
   connectedCallback() {
+    // Neuer Aufruf des Direktlinks, während die Seite bereits offen ist
+    window.addEventListener("location-changed", this._openLink);
+    window.addEventListener("popstate", this._openLink);
     this._render();
     if (this._hass) this._subscribe();
   }
 
   disconnectedCallback() {
+    window.removeEventListener("location-changed", this._openLink);
+    window.removeEventListener("popstate", this._openLink);
     this._unsubscribe();
   }
 
@@ -170,6 +176,7 @@ class MedikamentePanel extends HTMLElement {
         this._error = null;
         this._render();
         if (this._tab === "history") this._loadHistory();
+        this._openLink();
       },
       { type: "medikamente/subscribe" }
     );
@@ -351,12 +358,47 @@ class MedikamentePanel extends HTMLElement {
       h("button", { onclick: () => this._takeAsNeeded(plan, item, med) }, icon("plus"), "Einnahme erfassen"));
   }
 
+  /** Direktlink vom Startbildschirm: /medikamente?erfassen=<ID> öffnet die Erfassung. */
+  _openLink() {
+    if (!this._data || !this.isConnected) return;
+    const url = new URL(window.location.href);
+    const id = url.searchParams.get("erfassen");
+    if (!id) return;
+    // Nur einmal öffnen, nicht erneut beim Neuladen
+    url.searchParams.delete("erfassen");
+    window.history.replaceState(window.history.state, "", url);
+    this.shadowRoot.querySelectorAll("dialog").forEach((d) => d.close());
+    this._tab = "today";
+    for (const plan of this._data.plans) {
+      const item = plan.items.find((i) => i.id === id && i.schedule === "as_needed");
+      if (item && plan.active) {
+        this._error = null;
+        this._render();
+        this._takeAsNeeded(plan, item, this._med(item.medication_id));
+        return;
+      }
+    }
+    this._error = "Die Verknüpfung passt zu keinem aktiven Bedarfsmedikament mehr.";
+    this._render();
+  }
+
   _takeAsNeeded(plan, item, med) {
-    const amount = h("input", { type: "number", min: "0.001", step: "any", required: true, value: item.amount });
-    this._dialog(`${medTitle(med.name, med.strength)} erfassen`,
-      [field(`Menge${med.unit ? ` (${med.unit})` : ""}`, amount)],
-      () => this._call("take_as_needed", { plan_id: plan.id, item_id: item.id, amount: Number(amount.value) }),
-      { save: "Genommen" });
+    const amount = h("input", { type: "number", inputmode: "decimal", min: "0.001", step: "any", required: true, value: item.amount });
+    const last = this._data.doses.filter((d) => d.item_id === item.id && d.status === "taken" && d.date === this._data.today).pop();
+    const path = h("input", { readonly: true, value: `/medikamente?erfassen=${item.id}`, onfocus: (e) => e.target.select() });
+    this._dialog(`${medTitle(med.name, med.strength)} erfassen`, [
+      h("div", { class: "sub" }, [plan.patient_name, last
+        ? `heute zuletzt ${last.time} Uhr: ${amountText(last.amount, last.unit)}` : "heute noch nicht erfasst"].join(" · ")),
+      field(`Menge${med.unit ? ` (${med.unit})` : ""}`, amount),
+      h("details", {}, h("summary", { class: "sub" }, "Auf den Startbildschirm legen"),
+        h("div", { class: "sub", style: "margin:8px 0" },
+          "Android: In der Home-Assistant-App unter Einstellungen → Companion App → Verknüpfungen verwalten eine angeheftete Verknüpfung mit diesem Pfad anlegen."),
+        path),
+    ], () => this._call("take_as_needed", { plan_id: plan.id, item_id: item.id, amount: Number(amount.value) }),
+    { save: "Genommen" });
+    // Vorbelegte Menge lässt sich so direkt überschreiben
+    amount.focus();
+    amount.select();
   }
 
   // ------------------------------------------------------------------ Pläne
@@ -696,7 +738,7 @@ class MedikamentePanel extends HTMLElement {
     patient.value = m?.patient_id || "";
     const isPrivate = checkbox(m?.private, { disabled: m && !m.mine });
     this._dialog(m ? "Medikament bearbeiten" : "Neues Medikament", [
-      h("datalist", { id: "units" }, ["Tabletten", "Kapseln", "Tropfen", "ml", "Hübe", "Ampullen", "Pflaster", "IE", "g"].map((u) => h("option", { value: u }))),
+      h("datalist", { id: "units" }, ["Tabletten", "Kapseln", "Tropfen", "ml", "Hübe", "Ampullen", "Pflaster", "Einheiten", "IE", "g"].map((u) => h("option", { value: u }))),
       h("div", { class: "cols" }, field("Name", name), field("Gehört zu", patient)),
       h("div", { class: "cols" }, field("Wirkstärke", strength), field("Einheit", unit)),
       h("div", { class: "cols" }, !m && field("Bestand (leer = nicht erfassen)", stock), field("Packungsgröße", pack), field("Haltbar bis", expires)),

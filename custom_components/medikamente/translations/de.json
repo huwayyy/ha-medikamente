@@ -83,6 +83,24 @@
           "description": "Setzt den Bestand auf diesen Wert."
         }
       }
+    },
+    "take": {
+      "name": "Bedarfsmedikament erfassen",
+      "description": "Erfasst die Einnahme eines Medikaments, das im Plan auf „Bei Bedarf“ steht.",
+      "fields": {
+        "medication": {
+          "name": "Medikament",
+          "description": "Name oder ID des Medikaments."
+        },
+        "amount": {
+          "name": "Menge",
+          "description": "Ohne Angabe gilt die übliche Menge aus dem Plan."
+        },
+        "plan": {
+          "name": "Plan",
+          "description": "Name oder ID des Plans. Nur nötig, wenn das Medikament in mehreren Plänen bei Bedarf vorkommt."
+        }
+      }
     }
   }
 }

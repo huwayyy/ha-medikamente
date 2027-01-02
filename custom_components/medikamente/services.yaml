@@ -21,6 +21,24 @@ confirm:
           max: 1440
           mode: box
           unit_of_measurement: min
+take:
+  fields:
+    medication:
+      required: true
+      example: "Ibuprofen"
+      selector:
+        text:
+    amount:
+      example: 1
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: any
+          mode: box
+    plan:
+      selector:
+        text:
 adjust_stock:
   fields:
     medication:

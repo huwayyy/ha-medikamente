@@ -228,6 +228,39 @@ async def test_as_needed(hass, manager):
     assert doses(manager) == []
 
 
+async def test_take_service(hass, manager):
+    med = add_med(manager, name="Insulin", unit="Einheiten", stock=300)
+    anna = add_pet(manager, name="Anna", type="person")
+    needed = item(med, schedule="as_needed", times=[], amount=4)
+    add_plan(manager, anna, [needed], name="Essen", private=True)
+
+    async def take(user, **data):
+        await hass.services.async_call(
+            "medikamente",
+            "take",
+            {"medication": "insulin", **data},
+            blocking=True,
+            context=Context(user_id=user),
+        )
+
+    await take("anna", amount=7)
+    await take("anna")
+    assert manager.medications[med]["stock"] == 289
+    assert [(d["amount"], d["confirmed_by"]) for d in doses(manager)] == [
+        (7, "Anna"),
+        (4, "Anna"),
+    ]
+    # Privater Plan: für andere und für Automationen nicht vorhanden
+    for user in ("ben", None):
+        with pytest.raises(MedikamenteError, match="nicht gefunden"):
+            await take(user)
+    add_plan(manager, anna, [needed], name="Zweiter")
+    with pytest.raises(MedikamenteError, match="Plan angeben"):
+        await take("anna")
+    await take("anna", plan="Essen")
+    assert manager.medications[med]["stock"] == 285
+
+
 async def test_stock_forecast_and_warning(hass, manager, phone, go):
     med = add_med(manager, stock=7, warn_days=2)
     add_plan(manager, add_pet(manager), [item(med)])
